@@ -3,7 +3,32 @@
 "use strict";
 
 // Never touched by exploration: transport, timing and the look.
-const KEEP = ["playing", "volume", "theme", "fade", "sleep", "eqRange"];
+const KEEP = ["playing", "volume", "theme", "fade", "sleep", "eqRange", "exploreOff"];
+
+// What Explore and Vary may change. A group the listener switches off is left as it is.
+const EXPLORE_GROUPS = [
+  ["tone", "Tone"],
+  ["resonances", "Resonances"],
+  ["filter", "Filter"],
+  ["distortion", "Distortion"],
+  ["space", "Space"],
+  ["modulation", "Modulation"],
+  ["pitch", "Pitch moves"],
+  ["volume", "Volume moves"],
+  ["fast", "Fast moves"],
+  ["picture", "Picture"],
+];
+const allowed = (group) => !(S.exploreOff || []).includes(group);
+const FAST = 1.2; // Hz: above this a modulator counts as a fast move
+
+/** Which explore group a setting belongs to. */
+function groupOf(key) {
+  if (key === "color" || key.startsWith("eq") || key.endsWith("Cut")) return "tone";
+  if (key.startsWith("filter")) return "filter";
+  if (key.startsWith("dist")) return "distortion";
+  if (key.startsWith("pal") || /^v[A-Z]/.test(key)) return "picture";
+  return "space"; // width, pan, reverb, breath
+}
 const LOG_KEYS = new Set(["eqQ", "lowCut", "highCut", "filterFreq", "distTone", "breathRate"]);
 const MAX_UNDO = 40;
 const undoStack = [];
@@ -46,12 +71,10 @@ function randomSound() {
       });
     }
   }
-  const filt = chance(0.5);
-  n.filterMode = filt ? pick(["lp", "lp", "lp", "bp", "bp", "hp"]) : "off";
+  n.filterMode = chance(0.5) ? pick(["lp", "lp", "lp", "bp", "bp", "hp"]) : "off";
   n.filterFreq = logBetween(200, 6000);
   n.filterRes = between(0, 0.75);
-  const dist = chance(0.4);
-  n.distMode = dist ? pick(["soft", "soft", "hard", "fold", "fold", "crush"]) : "off";
+  n.distMode = chance(0.4) ? pick(["soft", "soft", "hard", "fold", "fold", "crush"]) : "off";
   n.distDrive = between(0.1, 0.65);
   n.distTone = logBetween(2000, 20000);
   n.distMix = between(0.3, 0.9);
@@ -65,7 +88,15 @@ function randomSound() {
   n.vSpeed = between(0.2, 0.7);
   n.vTrail = between(0.15, 0.7);
   n.vGrain = between(0.3, 0.8);
-  n.mods = randomGestures(n, filt, dist);
+  for (const k of Object.keys(n)) {
+    if (typeof n[k] === "number" || k === "eq" || k === "filterMode" || k === "distMode") {
+      if (!allowed(groupOf(k))) n[k] = clone(S[k]);
+    }
+  }
+  if (!allowed("resonances")) n.resonators = clone(S.resonators);
+  n.mods = allowed("modulation")
+    ? randomGestures(n, n.filterMode !== "off", n.distMode !== "off")
+    : clone(S.mods);
   for (const k of KEEP) n[k] = S[k];
   return n;
 }
@@ -74,17 +105,21 @@ function randomSound() {
 function nearbySound() {
   const n = clone(S);
   for (const [k, [lo, hi, log]] of Object.entries(TARGETS)) {
-    if (KEEP.includes(k) || k.startsWith("v") || typeof n[k] !== "number") continue;
+    if (KEEP.includes(k) || k.startsWith("v") || typeof n[k] !== "number" || !allowed(groupOf(k))) continue;
     n[k] = log ? clamp(n[k] * Math.pow(hi / lo, gauss() * 0.04), lo, hi) : clamp(n[k] + gauss() * 0.05 * (hi - lo), lo, hi);
   }
-  n.eq = n.eq.map((v) => Math.round(clamp(v + gauss() * 1.2, -S.eqRange, S.eqRange) * 10) / 10);
-  for (const m of n.mods) {
-    m.rate = clamp(m.rate * Math.pow(2, gauss() * 0.25), 0.01, 8);
-    m.depth = clamp(m.depth + gauss() * 0.05, 0, 1);
+  if (allowed("tone")) n.eq = n.eq.map((v) => Math.round(clamp(v + gauss() * 1.2, -S.eqRange, S.eqRange) * 10) / 10);
+  if (allowed("modulation")) {
+    for (const m of n.mods) {
+      m.rate = clamp(m.rate * Math.pow(2, gauss() * 0.25), 0.01, allowed("fast") ? 8 : Math.max(m.rate, FAST));
+      m.depth = clamp(m.depth + gauss() * 0.05, 0, 1);
+    }
   }
-  for (const r of n.resonators) {
-    for (const key of ["mix", "feedback", "bright", "detune"]) r[key] = clamp(r[key] + gauss() * 0.05, 0, 1);
-    if (chance(0.15)) r.root = clamp(r.root * Math.pow(2, pick([-7, -5, 5, 7]) / 12), 27.5, 880);
+  if (allowed("resonances")) {
+    for (const r of n.resonators) {
+      for (const key of ["mix", "feedback", "bright", "detune"]) r[key] = clamp(r[key] + gauss() * 0.05, 0, 1);
+      if (allowed("pitch") && chance(0.15)) r.root = clamp(r.root * Math.pow(2, pick([-7, -5, 5, 7]) / 12), 27.5, 880);
+    }
   }
   return n;
 }
@@ -113,21 +148,21 @@ function randomPalette(n) {
 function randomGestures(n, filt, dist) {
   const R = n.resonators;
   const anyRes = () => pick(R);
-  // [weight, build]; a weight of 0 makes the gesture unavailable.
+  // [weight, build, group]; a weight of 0 makes the gesture unavailable.
   const G = [
     [R.length ? 4 : 0, () => {
       const r = anyRes();
       if (r.scale === "free") r.scale = pick(["pentatonic", "pentatonic", "minor", "major"]);
       return { target: `res${r.id}.root`, shape: "steps", rate: logBetween(0.2, 3), depth: between(0.1, 0.3), loopLen: chance(0.6) ? pick([3, 4, 5, 6, 8, 12, 16]) : 0, mutate: between(0, 0.35), dist: pick(["uniform", "center"]) };
-    }],
-    [R.length ? 2 : 0, () => ({ target: `res${anyRes().id}.root`, shape: "perlin", rate: logBetween(0.03, 0.3), depth: between(0.03, 0.12), octaves: 1 + Math.floor(rnd() * 3) })],
+    }, "pitch"],
+    [R.length ? 2 : 0, () => ({ target: `res${anyRes().id}.root`, shape: "perlin", rate: logBetween(0.03, 0.3), depth: between(0.03, 0.12), octaves: 1 + Math.floor(rnd() * 3) }), "pitch"],
     [R.length ? 2 : 0, () => ({ target: `res${anyRes().id}.bright`, shape: pick(["perlin", "smooth", "sine"]), rate: logBetween(0.05, 0.6), depth: between(0.2, 0.6) })],
     [R.length ? 1.5 : 0, () => ({ target: `res${anyRes().id}.mix`, shape: pick(["perlin", "sine", "triangle"]), rate: logBetween(0.03, 0.4), depth: between(0.2, 0.5), polarity: "down" })],
     [R.length > 1 ? 1 : 0, () => ({ target: `res${anyRes().id}.detune`, shape: "perlin", rate: logBetween(0.05, 0.5), depth: between(0.2, 0.6) })],
     // Tremolo, pulse and slow swells on the volume.
-    [2, () => ({ target: "volume", shape: pick(["sine", "sine", "triangle"]), rate: logBetween(2, 9), depth: between(0.15, 0.45), polarity: "down" })],
-    [1.5, () => ({ target: "volume", shape: pick(["square", "saw", "steps"]), rate: logBetween(0.4, 4), depth: between(0.25, 0.6), polarity: "down", chance: between(0.6, 1), jitter: chance(0.5) ? between(0.1, 0.5) : 0 })],
-    [1, () => ({ target: "volume", shape: "perlin", rate: logBetween(0.05, 0.4), depth: between(0.15, 0.4), polarity: "down" })],
+    [2, () => ({ target: "volume", shape: pick(["sine", "sine", "triangle"]), rate: logBetween(2, 9), depth: between(0.15, 0.45), polarity: "down" }), "volume"],
+    [1.5, () => ({ target: "volume", shape: pick(["square", "saw", "steps"]), rate: logBetween(0.4, 4), depth: between(0.25, 0.6), polarity: "down", chance: between(0.6, 1), jitter: chance(0.5) ? between(0.1, 0.5) : 0 }), "volume"],
+    [1, () => ({ target: "volume", shape: "perlin", rate: logBetween(0.05, 0.4), depth: between(0.15, 0.4), polarity: "down" }), "volume"],
     // Filter: slow breath or fast wah.
     [filt ? 2.5 : 0.5, () => ({ target: "filterFreq", shape: pick(["perlin", "smooth", "sine"]), rate: logBetween(0.03, 0.4), depth: between(0.15, 0.45) })],
     [filt ? 1.5 : 0, () => ({ target: "filterFreq", shape: pick(["sine", "triangle", "saw"]), rate: logBetween(1.5, 7), depth: between(0.08, 0.25) })],
@@ -143,21 +178,23 @@ function randomGestures(n, filt, dist) {
     [dist ? 1.5 : 0, () => ({ target: "distDrive", shape: pick(["perlin", "smooth", "sine", "steps"]), rate: logBetween(0.05, 2), depth: between(0.2, 0.5) })],
     [1, () => ({ target: "breathDepth", shape: "perlin", rate: logBetween(0.03, 0.2), depth: between(0.2, 0.6), polarity: "up" })],
     // Picture.
-    [isColourTheme() ? 1.5 : 0, () => ({ target: "palHue", shape: pick(["perlin", "saw", "smooth"]), rate: logBetween(0.02, 0.3), depth: between(0.1, 0.5) })],
-    [0.8, () => ({ target: "vTwist", shape: "perlin", rate: logBetween(0.05, 0.5), depth: between(0.2, 0.5) })],
+    [isColourTheme() ? 1.5 : 0, () => ({ target: "palHue", shape: pick(["perlin", "saw", "smooth"]), rate: logBetween(0.02, 0.3), depth: between(0.1, 0.5) }), "picture"],
+    [0.8, () => ({ target: "vTwist", shape: "perlin", rate: logBetween(0.05, 0.5), depth: between(0.2, 0.5) }), "picture"],
   ];
   const count = chance(0.12) ? 0 : 1 + Math.floor(rnd() * 4);
   const mods = [];
   const used = new Set();
   for (let k = 0; k < count; k++) {
-    const pool = G.filter((g) => g[0] > 0 && !used.has(g));
+    const pool = G.filter((g) => g[0] > 0 && !used.has(g) && (!g[2] || allowed(g[2])));
     if (!pool.length) break;
     // Weighted draw without repetition.
     let x = rnd() * pool.reduce((a, g) => a + g[0], 0);
     let g = pool[0];
     for (const c of pool) { x -= c[0]; if (x <= 0) { g = c; break; } }
     used.add(g);
-    mods.push({ ...MOD_DEFAULTS, phase: rnd(), ...g[1](), id: mods.length + 1, on: true });
+    const m = { ...MOD_DEFAULTS, phase: rnd(), ...g[1](), id: mods.length + 1, on: true };
+    if (!allowed("fast") && m.rate > FAST) m.rate = logBetween(0.03, FAST);
+    mods.push(m);
   }
   // Sometimes one more modulator that moves another one's speed or depth.
   if (mods.length && chance(0.3)) {
@@ -207,7 +244,7 @@ function renderUndo() {
 function explore() {
   if (!S) return;
   const n = randomSound();
-  if (isColourTheme()) randomPalette(n);
+  if (isColourTheme() && allowed("picture")) randomPalette(n);
   morphTo(n, 1600);
 }
 
@@ -222,4 +259,23 @@ function undo() {
 
 function explorePalette() {
   morphTo(randomPalette(clone(S)), 1200);
+}
+
+/** The little menu under Explore: which groups it may change. */
+function renderExploreMenu() {
+  const off = S.exploreOff || [];
+  $("#exploreMenu").innerHTML = EXPLORE_GROUPS.map(([g, label]) => `<button data-g="${g}" class="${off.includes(g) ? "off" : "on"}">${label}</button>`).join("")
+    + `<button class="all" data-g="">All</button>`;
+  $("#exploreFilter").textContent = off.length ? `Filters · ${off.length} off` : "Filters";
+  $("#exploreFilter").classList.toggle("active", off.length > 0);
+}
+
+function toggleExploreGroup(g) {
+  const off = new Set(S.exploreOff || []);
+  if (!g) off.clear();
+  else if (off.has(g)) off.delete(g);
+  else off.add(g);
+  S.exploreOff = EXPLORE_GROUPS.map(([k]) => k).filter((k) => off.has(k));
+  renderExploreMenu();
+  sendSettings(false);
 }

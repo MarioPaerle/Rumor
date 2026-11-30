@@ -87,7 +87,26 @@ header {
   gap: 22px;
   margin: 0 auto 0 48px;
 }
+.explore { position: relative; }
 .explore .link.off { pointer-events: none; }
+.explore .filters { color: var(--grey); }
+.explore .filters.active, .explore .filters:hover { color: var(--ink); }
+.explore-menu {
+  position: absolute;
+  top: 26px;
+  right: 0;
+  min-width: 170px;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 14px;
+  background: var(--paper);
+  border: 1px solid var(--ink);
+  z-index: 6;
+}
+.explore-menu[hidden] { display: none; }
+.explore-menu button { text-align: left; font-size: 12px; padding: 4px 0; }
+.explore-menu button.off { color: var(--grey); text-decoration: line-through; }
+.explore-menu button.all { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--faint); font-size: 9.5px; letter-spacing: .22em; text-transform: uppercase; }
 
 nav {
   display: flex;

@@ -78,13 +78,14 @@ impl App {
         }
     }
 
-    /// Apply a preset, keeping transport, volume, theme and palette where the listener left them.
+    /// Apply a preset, keeping transport, volume, look and explore filters where the listener left them.
     fn apply_preset(&self, name: &str) {
         let found = self.presets.lock().iter().find(|p| p.name == name).cloned();
         let Some(p) = found else { return };
         {
             let mut s = self.settings.write();
             let (playing, volume, theme) = (s.playing, s.volume, std::mem::take(&mut s.theme));
+            let explore_off = std::mem::take(&mut s.explore_off);
             let pal = (
                 s.pal_hue,
                 s.pal_span,
@@ -97,6 +98,7 @@ impl App {
             s.playing = playing;
             s.volume = volume;
             s.theme = theme;
+            s.explore_off = explore_off;
             (
                 s.pal_hue,
                 s.pal_span,

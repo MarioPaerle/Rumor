@@ -56,6 +56,8 @@ pub struct Settings {
     pub mods: Vec<Modulator>,
     /// light | dark | colour | colour-dark (kept across presets).
     pub theme: String,
+    /// Explore groups the listener has switched off (kept across presets).
+    pub explore_off: Vec<String>,
     // ----- palette of the colour themes (visual only, modulatable, kept across presets)
     pub pal_hue: f32,
     pub pal_span: f32,
@@ -299,6 +301,7 @@ impl Default for Settings {
             resonators: Vec::new(),
             mods: Vec::new(),
             theme: "light".into(),
+            explore_off: Vec::new(),
             pal_hue: 350.0,
             pal_span: 280.0,
             pal_sat: 0.88,

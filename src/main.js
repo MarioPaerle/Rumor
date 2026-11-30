@@ -727,6 +727,15 @@ $("#presetReset").addEventListener("click", async () => {
 $("#explore").addEventListener("click", explore);
 $("#vary").addEventListener("click", vary);
 $("#undo").addEventListener("click", undo);
+$("#exploreFilter").addEventListener("click", (e) => {
+  e.stopPropagation();
+  $("#exploreMenu").hidden = !$("#exploreMenu").hidden;
+});
+$("#exploreMenu").addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (e.target.dataset.g !== undefined) toggleExploreGroup(e.target.dataset.g);
+});
+document.addEventListener("click", () => { $("#exploreMenu").hidden = true; });
 
 // ------------------------------------------------------------------ side panels
 
@@ -961,6 +970,7 @@ function refreshAll(skipLists = false) {
   renderPresetName();
   syncSettings();
   applyTheme();
+  renderExploreMenu();
   if (!skipLists) {
     renderPresetList();
     renderMods();

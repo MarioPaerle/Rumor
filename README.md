@@ -27,7 +27,7 @@ The window is just a white page with the sound drawn across it. Every knob chang
 - **A resonant filter** and **four kinds of distortion** (soft, hard, fold, bitcrush).
 - **Reverb**, a slow "breath" swell, fades and a sleep timer.
 - **Modulation**: regular LFOs, random ones (with control over *how* random: distribution, step size, irregular timing, loops that slowly mutate) and Perlin noise. LFOs can move other LFOs.
-- **Explore** rolls a new sound for you; **Vary** nudges the one you have; **Back** takes you back.
+- **Explore** rolls a new sound for you; **Vary** nudges the one you have; **Back** takes you back. **Filters** tell them what to leave alone: keep your resonances, no pitch moves, nothing fast…
 - Presets you can save, copy and paste.
 - Black, white and colour themes, with a palette you can play with (and modulate, of course).
 - The Mac's play/pause and skip keys work: skip moves between presets.
