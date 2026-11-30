@@ -1,0 +1,54 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.png">
+    <img src="brand/logo.png" alt="Rumor" width="560">
+  </picture>
+</p>
+
+<p align="center"><em>Rumor</em> is Latin for a murmur, a low noise. This is a little Mac app that makes one.</p>
+
+---
+
+White noise, pink noise, and everything that happens when you start leaning on them.
+
+You press play and the room fills with a soft hiss. Turn the colour knob and it warms from white into pink. Pull a few EQ bands and it becomes rain, or a far-off sea. Add a resonance and the noise starts to *sing*: it settles on a note, a fifth, a chord, and suddenly you're sitting inside a drone. Let a few slow LFOs wander over it and it never quite repeats.
+
+The window is just a white page with the sound drawn across it. Every knob changes the drawing too: pink turns the line into ribbons, white into a fine fur, reverb leaves trails, resonance pulls the strands into tune.
+
+<p align="center">
+  <img src="brand/screenshot.png" alt="Rumor, a pink-noise drone on a white page" width="820">
+  <br><br>
+  <img src="brand/screenshot-dark.png" alt="The same sound in the colour theme" width="820">
+</p>
+
+The interface speaks Italian, the noise speaks every language.
+
+## What's inside
+
+- **White ↔ pink noise**, a 10-band EQ, low and high cuts, stereo width, pan.
+- **Resonances**: up to four tuned resonators at once, each with its own chord and scale. This is where the drones come from.
+- **A resonant filter** and **four kinds of distortion** (soft, hard, fold, bitcrush).
+- **Reverb**, a slow "breath" swell, fades and a sleep timer.
+- **Modulation**: regular LFOs, random ones (with control over *how* random: distribution, step size, irregular timing, loops that slowly mutate) and Perlin noise. LFOs can move other LFOs.
+- **Esplora** rolls a new sound for you; **Varia** nudges the one you have; **Indietro** takes you back.
+- Presets you can save, copy and paste.
+- Black, white and colour themes, with a palette you can play with (and modulate, of course).
+- The Mac's play/pause and skip keys work: skip moves between presets.
+- It reopens exactly as you left it.
+
+## Keys
+
+`space` play · `←` `→` presets · `↑` `↓` volume · `R` explore · `V` vary · `⌘Z` back · `N` resonances · `M` modulation · `T` theme
+
+## Building it
+
+You need [Rust](https://rustup.rs) and Node.
+
+```bash
+npm install
+npx tauri build
+```
+
+The app ends up in `src-tauri/target/release/bundle/macos/Rumor.app`. For a live dev window use `npx tauri dev`.
+
+Rumor is written in Rust (the sound, with [cpal](https://github.com/RustAudio/cpal)) and plain HTML/JS (the picture), held together by [Tauri](https://tauri.app).

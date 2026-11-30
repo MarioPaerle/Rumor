@@ -1,0 +1,692 @@
+//! The audio engine: a cpal output stream fed by the noise → EQ → space chain.
+
+use crate::dsp::{
+    shape_fold, shape_hard, shape_soft, smooth_coef, soft_clip, Agc, Biquad, Coefs, CombVoice,
+    Crusher, Reverb, Source, Svf, EQ_FREQS,
+};
+use crate::modulation::{Mods, MAX_MODS};
+use crate::settings::{DistMode, FilterMode, Settings};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use parking_lot::{Mutex, RwLock};
+use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+/// Values the UI reads back to keep the picture in phase with the sound.
+#[derive(Default)]
+pub struct Meter {
+    level: AtomicU32,
+    breath: AtomicU32,
+    env: AtomicU32,
+    mods: [AtomicU32; MAX_MODS],
+    /// The settings as currently modulated (None when no modulator runs).
+    live: Mutex<Option<Settings>>,
+}
+
+impl Meter {
+    fn set(a: &AtomicU32, v: f32) {
+        a.store(v.to_bits(), Ordering::Relaxed);
+    }
+    fn get(a: &AtomicU32) -> f32 {
+        f32::from_bits(a.load(Ordering::Relaxed))
+    }
+    pub fn read(&self) -> (f32, f32, f32) {
+        (
+            Self::get(&self.level),
+            Self::get(&self.breath),
+            Self::get(&self.env),
+        )
+    }
+    pub fn mods(&self) -> Vec<f32> {
+        self.mods.iter().map(Self::get).collect()
+    }
+    pub fn live(&self) -> Option<Settings> {
+        self.live.lock().clone()
+    }
+}
+
+struct Smoothed {
+    v: f32,
+    k: f32,
+}
+
+impl Smoothed {
+    fn new(v: f32, k: f32) -> Self {
+        Smoothed { v, k }
+    }
+    #[inline]
+    fn next(&mut self, target: f32) -> f32 {
+        self.v = target + (self.v - target) * self.k;
+        self.v
+    }
+}
+
+const MAX_RES: usize = 4;
+/// Comb voices per channel of a resonator, one per chord tone.
+const VOICES: usize = 4;
+
+/// One resonator's running state.
+struct ResState {
+    id: u32,
+    combs: [[CombVoice; VOICES]; 2],
+    /// Target delay of each voice, in samples.
+    delay: [[f32; VOICES]; 2],
+    /// Loop gain and damping-lowpass coefficient.
+    mix: Smoothed,
+    agc: Agc,
+    g: f32,
+    b: f32,
+}
+
+impl ResState {
+    fn new(sr: f32) -> Self {
+        ResState {
+            id: u32::MAX,
+            combs: std::array::from_fn(|_| std::array::from_fn(|_| CombVoice::new(sr))),
+            delay: [[sr / 110.0; VOICES]; 2],
+            mix: Smoothed::new(0.0, smooth_coef(sr, 0.12)),
+            agc: Agc::new(sr, 0.5),
+            g: 0.99,
+            b: 0.5,
+        }
+    }
+}
+
+struct Engine {
+    sr: f32,
+    base: Settings,
+    p: Settings,
+    mods: Mods,
+    src_l: Source,
+    src_r: Source,
+    eq_l: [Biquad; 10],
+    eq_r: [Biquad; 10],
+    eq_db: [f32; 10],
+    eq_q: f32,
+    hp: [Biquad; 2],
+    lp: [Biquad; 2],
+    hp_f: f32,
+    lp_f: f32,
+    reverb: Reverb,
+    volume: Smoothed,
+    color: Smoothed,
+    pan: Smoothed,
+    width: Smoothed,
+    reverb_mix: Smoothed,
+    breath_depth: Smoothed,
+    breath_phase: f32,
+    env: f32,
+    level: f32,
+    meter: Arc<Meter>,
+    res: Vec<ResState>,
+    /// Resonator mix targets for the current block.
+    res_targets: [f32; MAX_RES],
+    // ----- resonant filter
+    svf: [Svf; 2],
+    filt_f: f32,
+    filt_mode: FilterMode,
+    filt_mix: Smoothed,
+    filt_agc: Agc,
+    // ----- distortion
+    dist_mode: DistMode,
+    dist_mix: Smoothed,
+    dist_pre: Smoothed,
+    dist_tone: [Biquad; 2],
+    crush: [Crusher; 2],
+    dist_agc: Agc,
+}
+
+impl Engine {
+    fn new(sr: f32, p: Settings, meter: Arc<Meter>) -> Self {
+        let k = smooth_coef(sr, 0.04);
+        let mut e = Engine {
+            sr,
+            src_l: Source::new(0x9E37_79B9_7F4A_7C15),
+            src_r: Source::new(0xD1B5_4A32_D192_ED03),
+            eq_l: [Biquad::default(); 10],
+            eq_r: [Biquad::default(); 10],
+            eq_db: [f32::NAN; 10],
+            eq_q: f32::NAN,
+            hp: [Biquad::default(); 2],
+            lp: [Biquad::default(); 2],
+            hp_f: f32::NAN,
+            lp_f: f32::NAN,
+            reverb: Reverb::new(sr),
+            volume: Smoothed::new(p.volume, k),
+            color: Smoothed::new(p.color, smooth_coef(sr, 0.15)),
+            pan: Smoothed::new(p.pan, k),
+            width: Smoothed::new(p.width, k),
+            reverb_mix: Smoothed::new(p.reverb_mix, smooth_coef(sr, 0.1)),
+            breath_depth: Smoothed::new(p.breath_depth, smooth_coef(sr, 0.3)),
+            breath_phase: 0.0,
+            env: 0.0,
+            level: 0.0,
+            meter,
+            res: (0..MAX_RES).map(|_| ResState::new(sr)).collect(),
+            res_targets: [0.0; MAX_RES],
+            svf: [Svf::default(); 2],
+            filt_f: p.filter_freq,
+            filt_mode: FilterMode::Lp,
+            filt_mix: Smoothed::new(0.0, smooth_coef(sr, 0.08)),
+            filt_agc: Agc::new(sr, 0.8),
+            dist_mode: DistMode::Soft,
+            dist_mix: Smoothed::new(0.0, smooth_coef(sr, 0.08)),
+            dist_pre: Smoothed::new(1.0, smooth_coef(sr, 0.05)),
+            dist_tone: [Biquad::default(); 2],
+            crush: [Crusher::default(), Crusher::default()],
+            dist_agc: Agc::new(sr, 0.4),
+            base: p.clone(),
+            mods: Mods::new(),
+            p,
+        };
+        e.update_filters(1.0);
+        e.update_colour(1.0);
+        e
+    }
+
+    /// Per-block coefficients for the resonator, filter and distortion.
+    fn update_colour(&mut self, amount: f32) {
+        let p = &self.p;
+        // Resonator voices: root snapped to the scale, chord, detune spread.
+        for (i, st) in self.res.iter_mut().enumerate() {
+            let Some(rp) = p.resonators.get(i) else {
+                continue;
+            };
+            if st.id != rp.id {
+                // A different resonator took this slot: silence the old ringing.
+                st.id = rp.id;
+                for ch in st.combs.iter_mut() {
+                    for v in ch.iter_mut() {
+                        v.clear();
+                    }
+                }
+                st.mix.v = 0.0;
+            }
+            let root = rp.scale.quantize(rp.root.clamp(20.0, 2000.0));
+            let iv = rp.chord.intervals();
+            let det = rp.detune.clamp(0.0, 1.0);
+            for (c, delays) in st.delay.iter_mut().enumerate() {
+                // The channels are detuned in opposite directions for width.
+                let side = if c == 0 { 4.0 } else { -4.0 };
+                for (v, delay) in delays.iter_mut().enumerate() {
+                    let spread = (v as f32 - 1.5) / 1.5;
+                    let cents = det * (18.0 * spread + side);
+                    let f = root * 2f32.powf((iv[v] + cents / 100.0) / 12.0);
+                    *delay = self.sr / f.clamp(14.0, self.sr * 0.25);
+                }
+            }
+            // Feedback maps to decay on a log scale: 0.9 .. 0.99975.
+            st.g = 1.0 - 10f32.powf(-1.0 - 2.6 * rp.feedback.clamp(0.0, 1.0));
+            st.b = 0.08 + 0.92 * rp.bright.clamp(0.0, 1.0).powf(1.5);
+        }
+        // Filter frequency glides in the log domain.
+        let ft = p.filter_freq.clamp(20.0, 20000.0);
+        self.filt_f = (self.filt_f.max(20.0).ln()
+            + (ft.ln() - self.filt_f.max(20.0).ln()) * amount.max(0.5))
+        .exp();
+        for s in self.svf.iter_mut() {
+            s.set(self.sr, self.filt_f, p.filter_res);
+        }
+        if p.filter_mode != FilterMode::Off {
+            self.filt_mode = p.filter_mode;
+        }
+        if p.dist_mode != DistMode::Off {
+            self.dist_mode = p.dist_mode;
+        }
+        let tone = if p.dist_tone >= 19_500.0 {
+            Coefs::identity()
+        } else {
+            Coefs::lowpass(self.sr, p.dist_tone.clamp(300.0, 20000.0))
+        };
+        self.dist_tone[0].c = tone;
+        self.dist_tone[1].c = tone;
+    }
+
+    /// Glide the filter parameters toward the targets; `amount` = 1 jumps.
+    fn update_filters(&mut self, amount: f32) {
+        let q = self.p.eq_q.clamp(0.2, 6.0);
+        let q_changed = (q - self.eq_q).abs() > 1e-4 || self.eq_q.is_nan();
+        self.eq_q = q;
+        for i in 0..10 {
+            let target = self.p.eq[i].clamp(-30.0, 30.0);
+            let cur = if self.eq_db[i].is_nan() {
+                target
+            } else {
+                self.eq_db[i]
+            };
+            let next = cur + (target - cur) * amount;
+            let next = if (next - target).abs() < 0.005 {
+                target
+            } else {
+                next
+            };
+            if next != self.eq_db[i] || q_changed {
+                self.eq_db[i] = next;
+                let c = Coefs::peaking(self.sr, EQ_FREQS[i], q, next);
+                self.eq_l[i].c = c;
+                self.eq_r[i].c = c;
+            }
+        }
+        // Cut filters glide in the log domain.
+        let glide = |cur: f32, target: f32| -> f32 {
+            if cur.is_nan() {
+                return target;
+            }
+            let (lc, lt) = (cur.ln(), target.ln());
+            let n = (lc + (lt - lc) * amount).exp();
+            if (n - target).abs() / target < 1e-3 {
+                target
+            } else {
+                n
+            }
+        };
+        let hp = glide(self.hp_f, self.p.low_cut.clamp(10.0, 2000.0));
+        if hp != self.hp_f {
+            self.hp_f = hp;
+            let c = Coefs::highpass(self.sr, hp);
+            self.hp[0].c = c;
+            self.hp[1].c = c;
+        }
+        let lp = glide(self.lp_f, self.p.high_cut.clamp(500.0, 22000.0));
+        if lp != self.lp_f {
+            self.lp_f = lp;
+            let c = if lp >= 19_900.0 {
+                Coefs::identity()
+            } else {
+                Coefs::lowpass(self.sr, lp)
+            };
+            self.lp[0].c = c;
+            self.lp[1].c = c;
+        }
+    }
+
+    /// Effective settings for this block: the base moved by the modulators.
+    fn modulate(&mut self, frames: usize) {
+        self.p.clone_from(&self.base);
+        let active = !self.p.mods.is_empty();
+        if active {
+            self.mods.apply(&mut self.p, frames as f32 / self.sr);
+        }
+        if let Some(mut live) = self.meter.live.try_lock() {
+            match (active, live.as_mut()) {
+                (true, Some(x)) => x.clone_from(&self.p),
+                (true, None) => *live = Some(self.p.clone()),
+                (false, _) => *live = None,
+            }
+        }
+        for (a, v) in self.meter.mods.iter().zip(self.mods.values.iter()) {
+            Meter::set(a, if active { *v } else { 0.0 });
+        }
+    }
+
+    /// Four tuned combs per channel turn the noise into a drone. Several
+    /// resonators run in parallel, each level-matched; their mixes share the signal.
+    #[inline]
+    fn resonate(&mut self, l: f32, r: f32, glide: f32) -> (f32, f32) {
+        let (mut sum_l, mut sum_r, mut mix_sum) = (0.0f32, 0.0f32, 0.0f32);
+        for (st, target) in self.res.iter_mut().zip(self.res_targets) {
+            let mix = st.mix.next(target);
+            if mix <= 0.0005 {
+                continue;
+            }
+            let (mut wl, mut wr) = (0.0, 0.0);
+            for v in 0..VOICES {
+                wl += st.combs[0][v].process(l, st.delay[0][v], glide, st.g, st.b);
+                wr += st.combs[1][v].process(r, st.delay[1][v], glide, st.g, st.b);
+            }
+            let g = st.agc.track(l * l + r * r, wl * wl + wr * wr).min(8.0);
+            sum_l += wl * g * mix;
+            sum_r += wr * g * mix;
+            mix_sum += mix;
+        }
+        if mix_sum <= 0.0 {
+            return (l, r);
+        }
+        let norm = mix_sum.max(1.0);
+        let dry = 1.0 - mix_sum.min(1.0);
+        (l * dry + sum_l / norm, r * dry + sum_r / norm)
+    }
+
+    #[inline]
+    fn filter(&mut self, l: f32, r: f32, target: f32) -> (f32, f32) {
+        let fm = self.filt_mix.next(target);
+        if fm <= 0.0005 {
+            return (l, r);
+        }
+        let mode = self.filt_mode;
+        let k = self.svf[0].k;
+        let pick = |(low, band, high): (f32, f32, f32)| match mode {
+            FilterMode::Lp | FilterMode::Off => low,
+            // Scaled so the band output peaks near unity whatever the resonance.
+            FilterMode::Bp => band * k.sqrt(),
+            FilterMode::Hp => high,
+        };
+        let yl = pick(self.svf[0].process(l));
+        let yr = pick(self.svf[1].process(r));
+        // Half-way loudness compensation: sweeps still breathe.
+        let g = self
+            .filt_agc
+            .track(l * l + r * r, yl * yl + yr * yr)
+            .sqrt()
+            .clamp(0.3, 3.0);
+        (l + (yl * g - l) * fm, r + (yr * g - r) * fm)
+    }
+
+    #[inline]
+    fn distort(&mut self, l: f32, r: f32, target: f32, pre_target: f32, drive: f32) -> (f32, f32) {
+        let dm = self.dist_mix.next(target);
+        if dm <= 0.0005 {
+            return (l, r);
+        }
+        let pre = self.dist_pre.next(pre_target);
+        let mode = self.dist_mode;
+        let shape = |x: f32, crusher: &mut Crusher| -> f32 {
+            let x = x * 3.0;
+            match mode {
+                DistMode::Soft | DistMode::Off => shape_soft(x, pre),
+                DistMode::Hard => shape_hard(x, pre),
+                DistMode::Fold => shape_fold(x, pre),
+                DistMode::Crush => crusher.process(x.clamp(-1.0, 1.0), drive),
+            }
+        };
+        let yl = self.dist_tone[0].process(shape(l, &mut self.crush[0]));
+        let yr = self.dist_tone[1].process(shape(r, &mut self.crush[1]));
+        let g = self
+            .dist_agc
+            .track(l * l + r * r, yl * yl + yr * yr)
+            .min(4.0);
+        (l + (yl * g - l) * dm, r + (yr * g - r) * dm)
+    }
+
+    fn render(&mut self, out: &mut [f32], channels: usize, shared: &RwLock<Settings>) {
+        if let Some(s) = shared.try_read() {
+            self.base.clone_from(&s);
+        }
+        let frames = out.len() / channels.max(1);
+        self.modulate(frames);
+        // ~10 ms block → reach 1 - e^-1 of the new EQ in ~40 ms.
+        let block_amt = 1.0 - (-(frames as f32) / (0.04 * self.sr)).exp();
+        self.update_filters(block_amt);
+        self.update_colour(block_amt);
+
+        let p = &self.p;
+        self.res_targets = [0.0; MAX_RES];
+        for (t, rp) in self.res_targets.iter_mut().zip(&p.resonators) {
+            *t = if rp.on { rp.mix.clamp(0.0, 1.0) } else { 0.0 };
+        }
+        let res_glide = 1.0 - (-1.0 / (0.06 * self.sr)).exp();
+        let filt_t = if p.filter_mode == FilterMode::Off {
+            0.0
+        } else {
+            1.0
+        };
+        let dist_t = if p.dist_mode == DistMode::Off {
+            0.0
+        } else {
+            p.dist_mix.clamp(0.0, 1.0)
+        };
+        let drive = p.dist_drive.clamp(0.0, 1.0);
+        let pre_t = 1.0 + drive * drive * 30.0;
+        let fade_step = 1.0 / (p.fade.max(0.02) * self.sr);
+        let env_target = if p.playing { 1.0 } else { 0.0 };
+        let breath_inc = p.breath_rate.clamp(0.005, 2.0) / self.sr;
+        let vol_t = p.volume.clamp(0.0, 1.0).powf(2.0);
+        let col_t = p.color.clamp(0.0, 1.0);
+        let pan_t = p.pan.clamp(-1.0, 1.0);
+        let wid_t = p.width.clamp(0.0, 1.0);
+        let mix_t = p.reverb_mix.clamp(0.0, 1.0);
+        let bd_t = p.breath_depth.clamp(0.0, 1.0);
+        let size = p.reverb_size.clamp(0.0, 1.0);
+        let damp = p.reverb_damp.clamp(0.0, 1.0);
+        let rev_width = p.reverb_width.clamp(0.0, 1.0);
+        let predelay = p.reverb_predelay.clamp(0.0, 240.0);
+
+        // Fully silent and settled: skip the work.
+        if self.env <= 0.0 && env_target == 0.0 {
+            out.fill(0.0);
+            self.level *= 0.5;
+            Meter::set(&self.meter.level, self.level);
+            Meter::set(&self.meter.env, 0.0);
+            return;
+        }
+
+        let mut energy = 0.0f32;
+        let mut breath_g = 1.0;
+        for frame in out.chunks_exact_mut(channels.max(1)) {
+            if self.env < env_target {
+                self.env = (self.env + fade_step).min(1.0);
+            } else if self.env > env_target {
+                self.env = (self.env - fade_step).max(0.0);
+            }
+            // Raised-cosine fade shape sounds smoother than linear.
+            let env = 0.5 - 0.5 * (PI * self.env).cos();
+
+            let col = self.color.next(col_t);
+            let mut l = self.src_l.next(col);
+            let mut r = self.src_r.next(col);
+
+            // Stereo width via mid/side, compensated so loudness stays put.
+            let w = self.width.next(wid_t);
+            let m = (l + r) * 0.5;
+            let s = (l - r) * 0.5;
+            let comp = (2.0 / (1.0 + w * w)).sqrt();
+            l = (m + s * w) * comp;
+            r = (m - s * w) * comp;
+
+            for (bl, br) in self.eq_l.iter_mut().zip(self.eq_r.iter_mut()) {
+                l = bl.process(l);
+                r = br.process(r);
+            }
+            l = self.lp[0].process(self.hp[0].process(l));
+            r = self.lp[1].process(self.hp[1].process(r));
+
+            (l, r) = self.resonate(l, r, res_glide);
+            (l, r) = self.filter(l, r, filt_t);
+            (l, r) = self.distort(l, r, dist_t, pre_t, drive);
+
+            // Breathing: a slow swell eased so it lingers at the top, like a wave.
+            self.breath_phase += breath_inc;
+            if self.breath_phase >= 1.0 {
+                self.breath_phase -= 1.0;
+            }
+            let bd = self.breath_depth.next(bd_t);
+            let wave = 0.5 - 0.5 * (2.0 * PI * self.breath_phase).cos();
+            breath_g = 1.0 - bd * (1.0 - wave * wave * (3.0 - 2.0 * wave));
+            l *= breath_g;
+            r *= breath_g;
+
+            let mix = self.reverb_mix.next(mix_t);
+            if mix > 0.0005 {
+                let (wl, wr) = self.reverb.process(l, r, size, damp, rev_width, predelay);
+                let dry = (1.0 - mix * mix).sqrt();
+                l = l * dry + wl * mix * 2.2;
+                r = r * dry + wr * mix * 2.2;
+            }
+
+            // Equal-power balance.
+            let pan = self.pan.next(pan_t);
+            let th = (pan + 1.0) * FRAC_PI_4;
+            l *= th.cos() * SQRT_2;
+            r *= th.sin() * SQRT_2;
+
+            let vol = self.volume.next(vol_t) * env * 1.6;
+            l = soft_clip(l * vol);
+            r = soft_clip(r * vol);
+            energy += l * l + r * r;
+
+            frame[0] = l;
+            if let Some((right, rest)) = frame[1..].split_first_mut() {
+                *right = r;
+                rest.fill(0.0);
+            }
+        }
+        let rms = (energy / (2.0 * frames.max(1) as f32)).sqrt();
+        self.level = self.level * 0.6 + rms * 0.4;
+        Meter::set(&self.meter.level, self.level);
+        Meter::set(&self.meter.breath, breath_g);
+        Meter::set(&self.meter.env, self.env);
+    }
+}
+
+/// Start the output stream on its own thread (cpal streams are not Send on macOS).
+pub fn start(shared: Arc<RwLock<Settings>>, meter: Arc<Meter>) {
+    std::thread::Builder::new()
+        .name("rumor-audio".into())
+        .spawn(move || {
+            let host = cpal::default_host();
+            let Some(device) = host.default_output_device() else {
+                eprintln!("rumor: no output device");
+                return;
+            };
+            let Ok(supported) = device.default_output_config() else {
+                eprintln!("rumor: no output config");
+                return;
+            };
+            let config: cpal::StreamConfig = supported.config();
+            let sr = config.sample_rate.0 as f32;
+            let channels = config.channels as usize;
+            let mut engine = Engine::new(sr, shared.read().clone(), meter);
+            let err = |e| eprintln!("rumor: stream error: {e}");
+            let stream = match supported.sample_format() {
+                cpal::SampleFormat::F32 => device.build_output_stream(
+                    &config,
+                    move |data: &mut [f32], _| engine.render(data, channels, &shared),
+                    err,
+                    None,
+                ),
+                cpal::SampleFormat::I16 => {
+                    // Render in f32 and convert.
+                    let mut scratch: Vec<f32> = Vec::new();
+                    device.build_output_stream(
+                        &config,
+                        move |data: &mut [i16], _| {
+                            scratch.resize(data.len(), 0.0);
+                            engine.render(&mut scratch, channels, &shared);
+                            for (d, s) in data.iter_mut().zip(&scratch) {
+                                *d = (s * i16::MAX as f32) as i16;
+                            }
+                        },
+                        err,
+                        None,
+                    )
+                }
+                other => {
+                    eprintln!("rumor: unsupported sample format {other:?}");
+                    return;
+                }
+            };
+            let stream = match stream {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("rumor: cannot open stream: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = stream.play() {
+                eprintln!("rumor: cannot start stream: {e}");
+                return;
+            }
+            // Keep the stream alive for the life of the app.
+            loop {
+                std::thread::park();
+            }
+        })
+        .expect("audio thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Chord, Resonator};
+
+    const SR: f32 = 48000.0;
+
+    fn engine(s: Settings) -> (Engine, RwLock<Settings>) {
+        let shared = RwLock::new(s.clone());
+        (Engine::new(SR, s, Arc::new(Meter::default())), shared)
+    }
+
+    #[test]
+    fn renders_finite_and_bounded() {
+        let s = Settings {
+            playing: true,
+            volume: 1.0,
+            eq: [12.0; 10],
+            reverb_mix: 1.0,
+            breath_depth: 1.0,
+            resonators: vec![
+                Resonator {
+                    id: 1,
+                    mix: 1.0,
+                    feedback: 1.0,
+                    ..Default::default()
+                },
+                Resonator {
+                    id: 2,
+                    mix: 0.8,
+                    root: 330.0,
+                    ..Default::default()
+                },
+            ],
+            filter_mode: FilterMode::Bp,
+            filter_res: 1.0,
+            dist_mode: DistMode::Fold,
+            dist_drive: 1.0,
+            ..Default::default()
+        };
+        let (mut e, shared) = engine(s);
+        let mut buf = vec![0.0f32; 1024];
+        for _ in 0..400 {
+            e.render(&mut buf, 2, &shared);
+            assert!(buf.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+        }
+    }
+
+    #[test]
+    fn resonator_is_pitched_and_level_matched() {
+        let run = |resonators: Vec<Resonator>| -> (f32, Vec<f32>) {
+            let s = Settings {
+                playing: true,
+                volume: 0.7,
+                fade: 0.02,
+                resonators,
+                ..Default::default()
+            };
+            let (mut e, shared) = engine(s);
+            let mut buf = vec![0.0f32; 1024];
+            let mut mono = Vec::new();
+            for i in 0..200 {
+                e.render(&mut buf, 2, &shared);
+                if i > 100 {
+                    mono.extend(buf.chunks(2).map(|c| c[0]));
+                }
+            }
+            let rms = (mono.iter().map(|v| v * v).sum::<f32>() / mono.len() as f32).sqrt();
+            (rms, mono)
+        };
+        let (dry, _) = run(Vec::new());
+        let (wet, x) = run(vec![Resonator {
+            mix: 1.0,
+            root: 110.0,
+            feedback: 0.8,
+            bright: 0.5,
+            detune: 0.0,
+            chord: Chord::Unisono,
+            ..Default::default()
+        }]);
+        let ratio = wet / dry;
+        assert!(ratio > 0.5 && ratio < 2.0, "level ratio {ratio}");
+        // Normalised autocorrelation at the 110 Hz period should be strong.
+        let lag = (SR / 110.0).round() as usize;
+        let ac = |l: usize| -> f32 {
+            let (a, b) = x
+                .iter()
+                .zip(&x[l..])
+                .fold((0.0f32, 0.0f32), |(a, b), (u, v)| (a + u * v, b + u * u));
+            a / b
+        };
+        let at_period = ac(lag).max(ac(lag + 1)).max(ac(lag - 1));
+        let off = ac(lag / 2 + 37);
+        assert!(at_period > 0.5, "autocorr at period {at_period}, off {off}");
+    }
+}

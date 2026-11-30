@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Rumor</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="wave"></canvas>
+
+  <header data-tauri-drag-region>
+    <div class="mark" data-tauri-drag-region>Rumor</div>
+    <div class="explore" data-tauri-drag-region>
+      <button class="link" id="explore" title="Un suono nuovo (R)">Esplora</button>
+      <button class="link" id="vary" title="Piccole variazioni (V)">Varia</button>
+      <button class="link off" id="undo" title="Torna indietro (⌘Z)">Indietro</button>
+    </div>
+    <nav>
+      <button class="step" id="prev" title="Preset precedente">‹</button>
+      <button class="preset-name" id="presetName" title="Preset">Rosa</button>
+      <button class="step" id="next" title="Preset successivo">›</button>
+      <span class="sep"></span>
+      <button class="theme-btn" id="themeBtn" title="Tema (T)" aria-label="Cambia tema"><span></span></button>
+      <span class="sep"></span>
+      <button class="link" id="openRes">Risonanze</button>
+      <button class="link" id="openMods">Modulazione</button>
+      <button class="link" id="openSettings">Impostazioni</button>
+    </nav>
+  </header>
+
+  <main class="console">
+    <section class="transport">
+      <button class="play" id="play" aria-label="Riproduci">
+        <svg viewBox="0 0 40 40" width="40" height="40">
+          <path class="i-play" d="M15 11.5 L29 20 L15 28.5 Z" />
+          <g class="i-pause"><rect x="13.5" y="12" width="3.2" height="16" /><rect x="23.3" y="12" width="3.2" height="16" /></g>
+        </svg>
+      </button>
+      <div class="caption" id="playCaption">silenzio</div>
+      <div class="caption timer" id="timerCaption"></div>
+    </section>
+
+    <section class="knob-wrap">
+      <div class="label">Colore</div>
+      <div class="knob" id="colourKnob"></div>
+      <div class="caption" id="colourCaption">rosa</div>
+    </section>
+
+    <section class="eq">
+      <div class="label">Equalizzatore</div>
+      <div class="bands" id="bands">
+        <svg class="curve" id="curve"><path id="curvePath" /><line id="zeroLine" /></svg>
+      </div>
+    </section>
+
+    <section class="knob-wrap">
+      <div class="label">Volume</div>
+      <div class="knob" id="volumeKnob"></div>
+      <div class="caption" id="volCaption">55</div>
+    </section>
+  </main>
+
+  <aside class="settings" id="settings" aria-hidden="true">
+    <div class="settings-head">
+      <span>Impostazioni</span>
+      <button class="link close">Chiudi</button>
+    </div>
+    <div class="settings-body" id="settingsBody">
+      <div class="sect" id="presetSect">
+        <h3><span class="roman"></span>Preset</h3>
+        <ul class="presets" id="presetList"></ul>
+        <div class="save"><input id="presetInput" placeholder="Nome del nuovo preset" spellcheck="false"><button class="link" id="presetSave">Salva</button></div>
+        <div class="actions">
+          <button class="link" id="presetExport">Copia</button>
+          <button class="link" id="presetImportToggle">Incolla</button>
+          <button class="link" id="presetReset">Ripristina originali</button>
+        </div>
+        <div id="importBox" class="hidden">
+          <textarea id="importText" spellcheck="false" placeholder="Incolla qui un preset"></textarea>
+          <div class="actions"><button class="link" id="importDo">Importa</button></div>
+        </div>
+        <p class="note" id="presetNote"></p>
+      </div>
+      <div class="footer-note">
+        <kbd>spazio</kbd> suona · <kbd>←</kbd> <kbd>→</kbd> preset · <kbd>↑</kbd> <kbd>↓</kbd> volume · <kbd>T</kbd> tema<br>
+        <kbd>R</kbd> esplora · <kbd>V</kbd> varia · <kbd>⌘Z</kbd> indietro · <kbd>N</kbd> risonanze · <kbd>M</kbd> modulazione<br>
+        i tasti multimediali del Mac comandano play e salto preset<br>
+        manopole: trascina in verticale, <kbd>shift</kbd> per la regolazione fine<br>
+        doppio clic su un controllo lo riporta al valore iniziale
+      </div>
+    </div>
+  </aside>
+
+  <aside class="settings wide" id="resPanel" aria-hidden="true">
+    <div class="settings-head">
+      <span>Risonanze</span>
+      <button class="link close">Chiudi</button>
+    </div>
+    <div class="settings-body">
+      <div class="sect">
+        <p class="note intro">Ogni risonatore accorda il rumore su un accordo: diventa un bordone. Più risonatori suonano insieme.</p>
+        <div id="resList"></div>
+        <div class="actions"><button class="link" id="addRes">+ Risonanza</button></div>
+        <p class="note" id="resNote"></p>
+      </div>
+    </div>
+  </aside>
+
+  <aside class="settings wide" id="modPanel" aria-hidden="true">
+    <div class="settings-head">
+      <span>Modulazione</span>
+      <button class="link close">Chiudi</button>
+    </div>
+    <div class="settings-body">
+      <div class="sect">
+        <p class="note intro">Gli LFO muovono i controlli da soli: periodici, casuali o Perlin. Possono muovere anche gli altri LFO.</p>
+        <div id="modList"></div>
+        <div class="actions">
+          <button class="link" data-shape="sine">+ LFO</button>
+          <button class="link" data-shape="smooth">+ LFO casuale</button>
+          <button class="link" data-shape="perlin">+ Perlin</button>
+        </div>
+        <p class="note" id="modNote"></p>
+      </div>
+    </div>
+  </aside>
+
+  <script src="exploration.js"></script>
+  <script src="waveform.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>
