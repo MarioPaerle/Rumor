@@ -141,9 +141,9 @@ fn now_playing(app: &AppHandle) {
             let s = st.settings.read();
             let title = st.current.lock().clone().unwrap_or_else(|| {
                 if s.color < 0.5 {
-                    "Rumore bianco".into()
+                    "White noise".into()
                 } else {
-                    "Rumore rosa".into()
+                    "Pink noise".into()
                 }
             });
             (s.playing, title)
@@ -273,7 +273,7 @@ fn export_preset(app: State<App>) -> String {
         .current
         .lock()
         .clone()
-        .unwrap_or_else(|| "Senza nome".into());
+        .unwrap_or_else(|| "Untitled".into());
     serde_json::to_string_pretty(&Preset { name, settings: s }).unwrap_or_default()
 }
 
@@ -345,10 +345,10 @@ pub fn run() {
             // Reopen exactly as it was left, sound included (it fades back in).
             let (settings, current) = match load_json::<Session>(&dir.join("session.json")) {
                 Some(s) => (s.settings, s.current),
-                None => (Settings::default(), Some("Rosa".to_string())),
+                None => (Settings::default(), Some("Pink".to_string())),
             };
             // Paint the window in the theme's paper before the page loads, so dark themes don't flash white.
-            if settings.theme.ends_with("nero") {
+            if settings.theme.ends_with("dark") {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 255)));
                 }

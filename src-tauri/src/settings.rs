@@ -54,7 +54,7 @@ pub struct Settings {
     pub dist_mix: f32,
     /// LFOs and random LFOs that move the controls.
     pub mods: Vec<Modulator>,
-    /// bianco | nero | colori | colori-nero (kept across presets).
+    /// light | dark | colour | colour-dark (kept across presets).
     pub theme: String,
     // ----- palette of the colour themes (visual only, modulatable, kept across presets)
     pub pal_hue: f32,
@@ -90,8 +90,8 @@ impl Default for Resonator {
             feedback: 0.7,
             bright: 0.5,
             detune: 0.15,
-            chord: Chord::Quinta,
-            scale: Scale::Libera,
+            chord: Chord::Fifth,
+            scale: Scale::Free,
         }
     }
 }
@@ -99,13 +99,13 @@ impl Default for Resonator {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Chord {
-    Unisono,
-    Ottava,
-    Quinta,
-    Maggiore,
-    Minore,
-    Sospeso,
-    Settima,
+    Unison,
+    Octave,
+    Fifth,
+    Major,
+    Minor,
+    Sus,
+    Seventh,
     Cluster,
 }
 
@@ -113,13 +113,13 @@ impl Chord {
     /// Four voices, in semitones above the root.
     pub fn intervals(self) -> [f32; 4] {
         match self {
-            Chord::Unisono => [0.0, 0.0, 0.0, 0.0],
-            Chord::Ottava => [0.0, 12.0, -12.0, 24.0],
-            Chord::Quinta => [0.0, 7.0, 12.0, 19.0],
-            Chord::Maggiore => [0.0, 4.0, 7.0, 12.0],
-            Chord::Minore => [0.0, 3.0, 7.0, 12.0],
-            Chord::Sospeso => [0.0, 5.0, 7.0, 12.0],
-            Chord::Settima => [0.0, 4.0, 7.0, 10.0],
+            Chord::Unison => [0.0, 0.0, 0.0, 0.0],
+            Chord::Octave => [0.0, 12.0, -12.0, 24.0],
+            Chord::Fifth => [0.0, 7.0, 12.0, 19.0],
+            Chord::Major => [0.0, 4.0, 7.0, 12.0],
+            Chord::Minor => [0.0, 3.0, 7.0, 12.0],
+            Chord::Sus => [0.0, 5.0, 7.0, 12.0],
+            Chord::Seventh => [0.0, 4.0, 7.0, 10.0],
             Chord::Cluster => [0.0, 1.0, 2.0, 3.0],
         }
     }
@@ -128,22 +128,22 @@ impl Chord {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Scale {
-    Libera,
-    Cromatica,
-    Pentatonica,
-    Maggiore,
-    Minore,
+    Free,
+    Chromatic,
+    Pentatonic,
+    Major,
+    Minor,
 }
 
 impl Scale {
     /// Snap a frequency to the scale (A = 440 Hz, scales rooted on A).
     pub fn quantize(self, f: f32) -> f32 {
         let steps: &[f32] = match self {
-            Scale::Libera => return f,
-            Scale::Cromatica => &[0., 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11.],
-            Scale::Pentatonica => &[0., 3., 5., 7., 10.],
-            Scale::Maggiore => &[0., 2., 4., 5., 7., 9., 11.],
-            Scale::Minore => &[0., 2., 3., 5., 7., 8., 10.],
+            Scale::Free => return f,
+            Scale::Chromatic => &[0., 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11.],
+            Scale::Pentatonic => &[0., 3., 5., 7., 10.],
+            Scale::Major => &[0., 2., 4., 5., 7., 9., 11.],
+            Scale::Minor => &[0., 2., 3., 5., 7., 8., 10.],
         };
         let semis = 12.0 * (f.max(1.0) / 440.0).log2();
         let oct = (semis / 12.0).floor();
@@ -298,7 +298,7 @@ impl Default for Settings {
             dist_mix: 1.0,
             resonators: Vec::new(),
             mods: Vec::new(),
-            theme: "bianco".into(),
+            theme: "light".into(),
             pal_hue: 350.0,
             pal_span: 280.0,
             pal_sat: 0.88,
@@ -326,14 +326,14 @@ fn preset(name: &str, f: impl FnOnce(&mut Settings)) -> Preset {
 
 pub fn builtin_presets() -> Vec<Preset> {
     vec![
-        preset("Bianco", |s| {
+        preset("White", |s| {
             s.color = 0.0;
             s.v_grain = 0.75;
         }),
-        preset("Rosa", |s| {
+        preset("Pink", |s| {
             s.color = 1.0;
         }),
-        preset("Pioggia", |s| {
+        preset("Rain", |s| {
             s.color = 0.45;
             s.eq = [-6.0, -4.0, -2.0, 0.0, 1.0, 2.0, 3.0, 2.0, 0.0, -3.0];
             s.reverb_mix = 0.22;
@@ -341,7 +341,7 @@ pub fn builtin_presets() -> Vec<Preset> {
             s.v_grain = 0.7;
             s.v_speed = 0.65;
         }),
-        preset("Mare", |s| {
+        preset("Sea", |s| {
             s.color = 1.0;
             s.eq = [3.0, 4.0, 3.0, 1.0, 0.0, -1.0, -2.0, -3.0, -5.0, -7.0];
             s.breath_depth = 0.7;
@@ -350,7 +350,7 @@ pub fn builtin_presets() -> Vec<Preset> {
             s.v_twist = 0.8;
             s.v_speed = 0.35;
         }),
-        preset("Navata", |s| {
+        preset("Nave", |s| {
             s.color = 0.85;
             s.eq = [2.0, 3.0, 2.0, 0.0, -1.0, -2.0, -3.0, -4.0, -6.0, -8.0];
             s.reverb_mix = 0.6;
@@ -360,7 +360,7 @@ pub fn builtin_presets() -> Vec<Preset> {
             s.v_trail = 0.8;
             s.v_speed = 0.3;
         }),
-        preset("Deriva", |s| {
+        preset("Drift", |s| {
             s.color = 0.9;
             s.reverb_mix = 0.3;
             s.v_twist = 0.7;
@@ -391,7 +391,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 },
             ];
         }),
-        preset("Bordone", |s| {
+        preset("Drone", |s| {
             s.color = 1.0;
             s.resonators = vec![Resonator {
                 mix: 0.85,
@@ -399,7 +399,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 feedback: 0.82,
                 bright: 0.35,
                 detune: 0.25,
-                chord: Chord::Quinta,
+                chord: Chord::Fifth,
                 ..Default::default()
             }];
             s.filter_mode = FilterMode::Lp;
@@ -429,15 +429,15 @@ pub fn builtin_presets() -> Vec<Preset> {
                 },
             ];
         }),
-        preset("Campane", |s| {
+        preset("Bells", |s| {
             s.color = 0.7;
             s.resonators = vec![Resonator {
                 mix: 0.9,
                 root: 220.0,
                 feedback: 0.93,
                 bright: 0.7,
-                chord: Chord::Sospeso,
-                scale: Scale::Pentatonica,
+                chord: Chord::Sus,
+                scale: Scale::Pentatonic,
                 ..Default::default()
             }];
             s.dist_mode = DistMode::Fold;
@@ -464,7 +464,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 },
             ];
         }),
-        preset("Sonno", |s| {
+        preset("Sleep", |s| {
             s.color = 1.0;
             s.volume = 0.4;
             s.eq = [4.0, 5.0, 4.0, 2.0, 0.0, -2.0, -4.0, -6.0, -9.0, -12.0];
@@ -510,17 +510,17 @@ mod tests {
     fn json_shape_is_camel_case_and_round_trips() {
         let s = builtin_presets()
             .into_iter()
-            .find(|p| p.name == "Campane")
+            .find(|p| p.name == "Bells")
             .unwrap()
             .settings;
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(json["filterMode"], "off");
         assert_eq!(json["distMode"], "fold");
-        assert_eq!(json["resonators"][0]["scale"], "pentatonica");
+        assert_eq!(json["resonators"][0]["scale"], "pentatonic");
         assert_eq!(json["mods"][0]["target"], "res1.root");
         assert_eq!(json["mods"][0]["loopLen"], 0.0);
         assert!(json.get("palHue").is_some() && json.get("resMix").is_none());
         let back: Settings = serde_json::from_value(json).unwrap();
-        assert_eq!(back.resonators[0].chord, Chord::Sospeso);
+        assert_eq!(back.resonators[0].chord, Chord::Sus);
     }
 }

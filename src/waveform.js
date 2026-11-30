@@ -1,5 +1,5 @@
 // Rumor — the waveform. The picture is a direct reading of the sound:
-//   EQ (+Q, cuts)   → the envelope across the width (left = grave, right = acuto)
+//   EQ (+Q, cuts)   → the envelope across the width (left = low, right = high)
 //   colour          → white = a fuzz of hairs; pink = ribbons of strings, each
 //                     moving with its own 1/f (pink) spectrum of motion
 //   stereo width    → how far the ribbons fan apart (mono = one line)
@@ -78,8 +78,8 @@ function vnoise(x) {
 }
 
 const CHORDS = {
-  unisono: [0, 0, 0, 0], ottava: [0, 12, -12, 24], quinta: [0, 7, 12, 19], maggiore: [0, 4, 7, 12],
-  minore: [0, 3, 7, 12], sospeso: [0, 5, 7, 12], settima: [0, 4, 7, 10], cluster: [0, 1, 2, 3],
+  unison: [0, 0, 0, 0], octave: [0, 12, -12, 24], fifth: [0, 7, 12, 19], major: [0, 4, 7, 12],
+  minor: [0, 3, 7, 12], sus: [0, 5, 7, 12], seventh: [0, 4, 7, 10], cluster: [0, 1, 2, 3],
 };
 
 // Eased copy of everything the picture depends on. The drone* values are
@@ -177,7 +177,7 @@ function drawWave(dt) {
   if (V.droneMix > 0.002) {
     const top = Math.max(...sounding.map((r) => r.mix), 0.001);
     for (const r of sounding) {
-      for (const iv of CHORDS[r.chord] || CHORDS.quinta) {
+      for (const iv of CHORDS[r.chord] || CHORDS.fifth) {
         const fv = r.root * Math.pow(2, iv / 12);
         for (let h = 1; h <= 12 && fv * h < 20000; h++) harm.push([Math.log2(fv * h), (r.mix / top) / Math.sqrt(h)]);
       }
@@ -198,7 +198,7 @@ function drawWave(dt) {
     let a = Math.pow(2, db / 8);
     a *= 1 / Math.sqrt(1 + Math.pow(lc / f, 4));
     a *= 1 / Math.sqrt(1 + Math.pow(f / hc, 4));
-    a *= Math.pow(f / 640, -0.11 * V.color); // pink leans its weight to the grave
+    a *= Math.pow(f / 640, -0.11 * V.color); // pink leans its weight to the low end
     a *= Math.max(0.05, 1 + V.pan * (u - 0.5) * 1.3);
     if (filtOn > 0.002) {
       const x = Math.log2(f / fc);
@@ -271,7 +271,7 @@ function drawWave(dt) {
   // Pink owns the strings' independent 1/f motion; the shared shape gives way to it.
   const fractalAmt = (0.25 + 0.95 * pinkness) * (0.25 + 0.75 * widthEff) * (0.55 + 0.9 * V.vTwist) * (0.3 + 0.7 * act);
   const shared = 1 - 0.4 * pinkness * widthEff;
-  const glow = S.theme === "colori-nero" ? 1.8 : 1.25;
+  const glow = S.theme === "colour-dark" ? 1.8 : 1.25;
   const grads = colorful ? [0, 1, 2].map((i) => spectrum(ribbonAlpha * glow, i * V.palSpread * 120)) : null;
   ctx.lineWidth = 0.45 + V.vWeight * 1.05;
   ctx.lineJoin = "round";

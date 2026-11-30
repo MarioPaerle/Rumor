@@ -1,5 +1,5 @@
 // Rumor — the interface: state, controls, panels, modulators and resonators.
-// exploration.js (Esplora / Varia / Indietro) and waveform.js (the picture) are
+// exploration.js (Explore / Vary / Back) and waveform.js (the picture) are
 // plain scripts loaded before this one; they share globals and only define
 // functions and constants, so this file wires everything up and boots.
 "use strict";
@@ -44,9 +44,9 @@ function onDrag(el, { start, move, end }) {
 const pct = (v) => `${Math.round(v * 100)}%`;
 const orOff = (word) => (v) => (v < 0.005 ? word : pct(v));
 const hz = (v) => (v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 1 : 2)} kHz` : `${Math.round(v)} Hz`);
-const colourName = (v) => (v < 0.01 ? "bianco" : v > 0.99 ? "rosa" : `${Math.round(v * 100)}% rosa`);
+const colourName = (v) => (v < 0.01 ? "white" : v > 0.99 ? "pink" : `${Math.round(v * 100)}% pink`);
 const strandCount = (v) => Math.round(12 + v * v * 168);
-const NOTE = ["Do", "Do♯", "Re", "Re♯", "Mi", "Fa", "Fa♯", "Sol", "Sol♯", "La", "La♯", "Si"];
+const NOTE = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const noteName = (f) => {
   const n = Math.round(12 * Math.log2(f / 440)) + 57;
   return `${NOTE[((n % 12) + 12) % 12]}${Math.floor(n / 12)}`;
@@ -75,38 +75,38 @@ const DEFAULTS = {
 
 // Settings a modulator can move: [min, max, log, label, group].
 const TARGETS = {
-  volume: [0, 1, false, "Volume", "Suono"],
-  color: [0, 1, false, "Colore", "Suono"],
-  pan: [-1, 1, false, "Panning", "Suono"],
-  width: [0, 1, false, "Ampiezza stereo", "Suono"],
-  reverbMix: [0, 1, false, "Riverbero", "Spazio"],
-  reverbSize: [0, 1, false, "Stanza", "Spazio"],
-  reverbDamp: [0, 1, false, "Smorzamento", "Spazio"],
-  reverbWidth: [0, 1, false, "Ampiezza coda", "Spazio"],
-  reverbPredelay: [0, 200, false, "Pre-ritardo", "Spazio"],
-  breathDepth: [0, 1, false, "Respiro", "Spazio"],
-  breathRate: [0.02, 0.5, true, "Periodo respiro", "Spazio"],
-  filterFreq: [30, 18000, true, "Frequenza filtro", "Filtro"],
-  filterRes: [0, 1, false, "Risonanza filtro", "Filtro"],
-  distDrive: [0, 1, false, "Spinta", "Distorsione"],
-  distTone: [500, 20000, true, "Tono distorsione", "Distorsione"],
-  distMix: [0, 1, false, "Miscela distorsione", "Distorsione"],
-  eqQ: [0.3, 4, true, "Fattore Q", "Equalizzatore"],
-  lowCut: [20, 1000, true, "Taglio basso", "Equalizzatore"],
-  highCut: [1000, 20000, true, "Taglio alto", "Equalizzatore"],
-  palHue: [0, 360, false, "Tinta", "Palette"],
-  palSpan: [-360, 360, false, "Arco", "Palette"],
-  palSat: [0, 1, false, "Saturazione", "Palette"],
-  palLight: [0, 1, false, "Luminosità", "Palette"],
-  palDrift: [0, 1, false, "Deriva", "Palette"],
-  palSpread: [0, 1, false, "Divergenza", "Palette"],
-  vStrands: [0, 1, false, "Fili", "Visione"],
-  vGrain: [0, 1, false, "Granularità", "Visione"],
-  vSpeed: [0, 1, false, "Vibrazione", "Visione"],
-  vTwist: [0, 1, false, "Torsione", "Visione"],
-  vTrail: [0, 1, false, "Persistenza", "Visione"],
-  vWeight: [0, 1, false, "Tratto", "Visione"],
-  vHeight: [0, 1, false, "Altezza", "Visione"],
+  volume: [0, 1, false, "Volume", "Sound"],
+  color: [0, 1, false, "Colour", "Sound"],
+  pan: [-1, 1, false, "Pan", "Sound"],
+  width: [0, 1, false, "Stereo width", "Sound"],
+  reverbMix: [0, 1, false, "Reverb", "Space"],
+  reverbSize: [0, 1, false, "Room", "Space"],
+  reverbDamp: [0, 1, false, "Damping", "Space"],
+  reverbWidth: [0, 1, false, "Tail width", "Space"],
+  reverbPredelay: [0, 200, false, "Pre-delay", "Space"],
+  breathDepth: [0, 1, false, "Breath", "Space"],
+  breathRate: [0.02, 0.5, true, "Breath period", "Space"],
+  filterFreq: [30, 18000, true, "Filter frequency", "Filter"],
+  filterRes: [0, 1, false, "Filter resonance", "Filter"],
+  distDrive: [0, 1, false, "Drive", "Distortion"],
+  distTone: [500, 20000, true, "Distortion tone", "Distortion"],
+  distMix: [0, 1, false, "Distortion mix", "Distortion"],
+  eqQ: [0.3, 4, true, "Q", "Equaliser"],
+  lowCut: [20, 1000, true, "Low cut", "Equaliser"],
+  highCut: [1000, 20000, true, "High cut", "Equaliser"],
+  palHue: [0, 360, false, "Hue", "Palette"],
+  palSpan: [-360, 360, false, "Span", "Palette"],
+  palSat: [0, 1, false, "Saturation", "Palette"],
+  palLight: [0, 1, false, "Lightness", "Palette"],
+  palDrift: [0, 1, false, "Drift", "Palette"],
+  palSpread: [0, 1, false, "Spread", "Palette"],
+  vStrands: [0, 1, false, "Strands", "Picture"],
+  vGrain: [0, 1, false, "Grain", "Picture"],
+  vSpeed: [0, 1, false, "Vibration", "Picture"],
+  vTwist: [0, 1, false, "Twist", "Picture"],
+  vTrail: [0, 1, false, "Trail", "Picture"],
+  vWeight: [0, 1, false, "Line weight", "Picture"],
+  vHeight: [0, 1, false, "Height", "Picture"],
 };
 
 let S = null; // the settings as the user set them
@@ -144,7 +144,7 @@ function applySnapshot(snap) {
 
 /** The settings as they sound right now, modulation included. */
 const live = () => meter.live || S;
-const isColourTheme = () => (S.theme || "").startsWith("colori");
+const isColourTheme = () => (S.theme || "").startsWith("colour");
 
 function isModulated(key) {
   const band = /^eq\d$/.test(key);
@@ -216,7 +216,7 @@ function makeKnob(el, opts) {
 }
 
 const renderColourKnob = makeKnob($("#colourKnob"), {
-  ends: ["bianco", "rosa"],
+  ends: ["white", "pink"],
   get: () => S.color,
   set: (v) => { S.color = v; syncDisplay(); renderKnobs(); renderPlay(); syncSettings(); sendSettings(); },
   reset: () => animateTo("color", S.color < 0.5 ? 1 : 0, 900),
@@ -238,7 +238,7 @@ function renderKnobs() {
   renderColourKnob(D.color, S.color, isModulated("color"));
   renderVolumeKnob(D.volume, S.volume, isModulated("volume"));
   $("#colourCaption").textContent = colourName(D.color);
-  $("#volCaption").textContent = D.volume < 0.005 ? "muto" : Math.round(D.volume * 100);
+  $("#volCaption").textContent = D.volume < 0.005 ? "muted" : Math.round(D.volume * 100);
 }
 
 // ------------------------------------------------------------------ transport & sleep timer
@@ -255,7 +255,7 @@ function togglePlay() {
 
 function renderPlay() {
   playBtn.classList.toggle("on", S.playing);
-  $("#playCaption").textContent = S.playing ? (D.color < 0.5 ? "rumore bianco" : "rumore rosa") : "silenzio";
+  $("#playCaption").textContent = S.playing ? (D.color < 0.5 ? "white noise" : "pink noise") : "silence";
 }
 
 let sleepStart = performance.now();
@@ -465,8 +465,8 @@ function card(num, on, middle, { toggle, remove }) {
     <div class="mod-top">
       <span class="mod-num">${num}</span>
       ${middle}
-      <button class="link toggle ${on ? "on" : "off"}">${on ? "Attivo" : "Sospeso"}</button>
-      <button class="del" title="Elimina">×</button>
+      <button class="link toggle ${on ? "on" : "off"}">${on ? "On" : "Paused"}</button>
+      <button class="del" title="Delete">×</button>
     </div>`;
   el.querySelector(".toggle").addEventListener("click", toggle);
   el.querySelector(".del").addEventListener("click", remove);
@@ -475,90 +475,90 @@ function card(num, on, middle, { toggle, remove }) {
 
 // ------------------------------------------------------------------ settings panel
 
-const THEMES = [["bianco", "Bianco"], ["nero", "Nero"], ["colori", "Colori"], ["colori-nero", "Colori su nero"]];
+const THEMES = [["light", "Light"], ["dark", "Dark"], ["colour", "Colour"], ["colour-dark", "Colour on dark"]];
 
 // Rows marked `keep` change the picture or the timing, not the sound: they don't make a preset "edited".
 const SECTIONS = [
   {
-    title: "Rumore", rows: [
-      { k: "color", label: "Colore", min: 0, max: 1, step: 0.001, fmt: colourName, onChange: () => renderKnobs() },
-      { k: "width", label: "Ampiezza stereo", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.01 ? "mono" : pct(v)) },
+    title: "Noise", rows: [
+      { k: "color", label: "Colour", min: 0, max: 1, step: 0.001, fmt: colourName, onChange: () => renderKnobs() },
+      { k: "width", label: "Stereo width", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.01 ? "mono" : pct(v)) },
     ],
   },
   {
-    title: "Equalizzatore", rows: [
-      { k: "eqQ", label: "Fattore Q", min: 0.3, max: 4, log: true, fmt: (v) => v.toFixed(2) },
-      { k: "eqRange", label: "Escursione", min: 6, max: 24, step: 1, fmt: (v) => `± ${v} dB`, onChange: clampEqToRange },
-      { k: "lowCut", label: "Taglio basso", min: 20, max: 1000, log: true, fmt: (v) => (v < 21 ? "aperto" : hz(v)) },
-      { k: "highCut", label: "Taglio alto", min: 1000, max: 20000, log: true, fmt: (v) => (v > 19800 ? "aperto" : hz(v)) },
+    title: "Equaliser", rows: [
+      { k: "eqQ", label: "Q", min: 0.3, max: 4, log: true, fmt: (v) => v.toFixed(2) },
+      { k: "eqRange", label: "Range", min: 6, max: 24, step: 1, fmt: (v) => `± ${v} dB`, onChange: clampEqToRange },
+      { k: "lowCut", label: "Low cut", min: 20, max: 1000, log: true, fmt: (v) => (v < 21 ? "open" : hz(v)) },
+      { k: "highCut", label: "High cut", min: 1000, max: 20000, log: true, fmt: (v) => (v > 19800 ? "open" : hz(v)) },
     ],
     actions: [
-      ["Azzera bande", () => S.eq.forEach((_, i) => glideEq(i, 0, 700))],
-      ["Inclina", () => S.eq.forEach((_, i) => glideEq(i, clamp(Math.round((4.5 - i) * 1.4 * 10) / 10, -S.eqRange, S.eqRange), 700))],
-      ["Inverti", () => S.eq.forEach((v, i) => glideEq(i, -v, 700))],
+      ["Flatten", () => S.eq.forEach((_, i) => glideEq(i, 0, 700))],
+      ["Tilt", () => S.eq.forEach((_, i) => glideEq(i, clamp(Math.round((4.5 - i) * 1.4 * 10) / 10, -S.eqRange, S.eqRange), 700))],
+      ["Invert", () => S.eq.forEach((v, i) => glideEq(i, -v, 700))],
     ],
   },
   {
-    title: "Filtro", rows: [
-      { k: "filterMode", label: "Tipo", choices: [["off", "Spento"], ["lp", "Passa-basso"], ["bp", "Passa-banda"], ["hp", "Passa-alto"]] },
-      { k: "filterFreq", label: "Frequenza", min: 30, max: 18000, log: true, fmt: hz },
-      { k: "filterRes", label: "Risonanza", min: 0, max: 1, step: 0.001, fmt: pct },
+    title: "Filter", rows: [
+      { k: "filterMode", label: "Type", choices: [["off", "Off"], ["lp", "Low-pass"], ["bp", "Band-pass"], ["hp", "High-pass"]] },
+      { k: "filterFreq", label: "Frequency", min: 30, max: 18000, log: true, fmt: hz },
+      { k: "filterRes", label: "Resonance", min: 0, max: 1, step: 0.001, fmt: pct },
     ],
   },
   {
-    title: "Distorsione", rows: [
-      { k: "distMode", label: "Tipo", choices: [["off", "Spenta"], ["soft", "Morbida"], ["hard", "Dura"], ["fold", "Piega"], ["crush", "Bit"]] },
-      { k: "distDrive", label: "Spinta", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "distTone", label: "Tono", min: 500, max: 20000, log: true, fmt: (v) => (v > 19500 ? "aperto" : hz(v)) },
-      { k: "distMix", label: "Miscela", min: 0, max: 1, step: 0.001, fmt: pct },
+    title: "Distortion", rows: [
+      { k: "distMode", label: "Type", choices: [["off", "Off"], ["soft", "Soft"], ["hard", "Hard"], ["fold", "Fold"], ["crush", "Bitcrush"]] },
+      { k: "distDrive", label: "Drive", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "distTone", label: "Tone", min: 500, max: 20000, log: true, fmt: (v) => (v > 19500 ? "open" : hz(v)) },
+      { k: "distMix", label: "Mix", min: 0, max: 1, step: 0.001, fmt: pct },
     ],
   },
   {
-    title: "Spazio", rows: [
-      { k: "pan", label: "Panning", min: -1, max: 1, step: 0.001, fmt: (v) => (Math.abs(v) < 0.01 ? "centro" : `${v < 0 ? "S" : "D"} ${Math.round(Math.abs(v) * 100)}`) },
-      { k: "reverbMix", label: "Riverbero", min: 0, max: 1, step: 0.001, fmt: orOff("secco") },
-      { k: "reverbSize", label: "Stanza", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "reverbDamp", label: "Smorzamento", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "reverbWidth", label: "Ampiezza coda", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "reverbPredelay", label: "Pre-ritardo", min: 0, max: 200, step: 1, fmt: (v) => `${Math.round(v)} ms` },
+    title: "Space", rows: [
+      { k: "pan", label: "Pan", min: -1, max: 1, step: 0.001, fmt: (v) => (Math.abs(v) < 0.01 ? "centre" : `${v < 0 ? "L" : "R"} ${Math.round(Math.abs(v) * 100)}`) },
+      { k: "reverbMix", label: "Reverb", min: 0, max: 1, step: 0.001, fmt: orOff("dry") },
+      { k: "reverbSize", label: "Room", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "reverbDamp", label: "Damping", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "reverbWidth", label: "Tail width", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "reverbPredelay", label: "Pre-delay", min: 0, max: 200, step: 1, fmt: (v) => `${Math.round(v)} ms` },
     ],
   },
   {
-    title: "Respiro", rows: [
-      { k: "breathDepth", label: "Profondità", min: 0, max: 1, step: 0.001, fmt: orOff("fermo") },
-      { k: "breathRate", label: "Periodo", min: 0.02, max: 0.5, log: true, invert: true, fmt: (v) => `${(1 / v).toFixed(1)} s` },
+    title: "Breath", rows: [
+      { k: "breathDepth", label: "Depth", min: 0, max: 1, step: 0.001, fmt: orOff("still") },
+      { k: "breathRate", label: "Period", min: 0.02, max: 0.5, log: true, invert: true, fmt: (v) => `${(1 / v).toFixed(1)} s` },
     ],
   },
   {
-    title: "Visione", rows: [
-      { k: "vStrands", label: "Fili", min: 0, max: 1, step: 0.001, fmt: (v) => `${strandCount(v)}` },
-      { k: "vGrain", label: "Granularità", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vSpeed", label: "Vibrazione", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vTwist", label: "Torsione", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vTrail", label: "Persistenza", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vWeight", label: "Tratto", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vHeight", label: "Altezza", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "theme", label: "Tema", keep: true, choices: THEMES, onChange: applyTheme },
+    title: "Picture", rows: [
+      { k: "vStrands", label: "Strands", min: 0, max: 1, step: 0.001, fmt: (v) => `${strandCount(v)}` },
+      { k: "vGrain", label: "Grain", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "vSpeed", label: "Vibration", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "vTwist", label: "Twist", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "vTrail", label: "Trail", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "vWeight", label: "Line weight", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "vHeight", label: "Height", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "theme", label: "Theme", keep: true, choices: THEMES, onChange: applyTheme },
     ],
   },
   {
-    title: "Palette", note: "Vale per i temi a colori.", swatch: true, rows: [
-      { k: "palHue", label: "Tinta", min: 0, max: 360, step: 1, keep: true, fmt: (v) => `${Math.round(v)}°` },
-      { k: "palSpan", label: "Arco", min: -360, max: 360, step: 1, keep: true, fmt: (v) => `${Math.round(v)}°` },
-      { k: "palSat", label: "Saturazione", min: 0, max: 1, step: 0.001, keep: true, fmt: pct },
-      { k: "palLight", label: "Luminosità", min: 0, max: 1, step: 0.001, keep: true, fmt: pct },
-      { k: "palDrift", label: "Deriva", min: 0, max: 1, step: 0.001, keep: true, fmt: orOff("ferma") },
-      { k: "palSpread", label: "Divergenza", min: 0, max: 1, step: 0.001, keep: true, fmt: pct },
+    title: "Palette", note: "Applies to the colour themes.", swatch: true, rows: [
+      { k: "palHue", label: "Hue", min: 0, max: 360, step: 1, keep: true, fmt: (v) => `${Math.round(v)}°` },
+      { k: "palSpan", label: "Span", min: -360, max: 360, step: 1, keep: true, fmt: (v) => `${Math.round(v)}°` },
+      { k: "palSat", label: "Saturation", min: 0, max: 1, step: 0.001, keep: true, fmt: pct },
+      { k: "palLight", label: "Lightness", min: 0, max: 1, step: 0.001, keep: true, fmt: pct },
+      { k: "palDrift", label: "Drift", min: 0, max: 1, step: 0.001, keep: true, fmt: orOff("still") },
+      { k: "palSpread", label: "Spread", min: 0, max: 1, step: 0.001, keep: true, fmt: pct },
     ],
     actions: [
-      ["Esplora palette", () => explorePalette()],
-      ["Spettro", () => morphTo({ ...clone(S), ...paletteDefaults() }, 900)],
+      ["Explore palette", () => explorePalette()],
+      ["Spectrum", () => morphTo({ ...clone(S), ...paletteDefaults() }, 900)],
     ],
   },
   {
-    title: "Tempo", rows: [
-      { k: "fade", label: "Dissolvenza", min: 0.05, max: 12, log: true, keep: true, fmt: (v) => `${v < 1 ? v.toFixed(2) : v.toFixed(1)} s` },
-      { k: "sleep", label: "Timer di sonno", min: 0, max: 120, step: 5, keep: true, fmt: (v) => (v ? `${v} min` : "spento"), onChange: () => { sleepStart = performance.now(); } },
+    title: "Time", rows: [
+      { k: "fade", label: "Fade", min: 0.05, max: 12, log: true, keep: true, fmt: (v) => `${v < 1 ? v.toFixed(2) : v.toFixed(1)} s` },
+      { k: "sleep", label: "Sleep timer", min: 0, max: 120, step: 5, keep: true, fmt: (v) => (v ? `${v} min` : "off"), onChange: () => { sleepStart = performance.now(); } },
     ],
   },
 ];
@@ -628,13 +628,13 @@ function renderSwatch() {
 
 // The canvas is drawn as ink on paper; dark themes invert it in CSS.
 function applyTheme() {
-  const theme = S.theme || "bianco";
+  const theme = S.theme || "light";
   document.documentElement.dataset.theme = theme;
-  $("#themeBtn").title = `Tema: ${THEMES.find(([v]) => v === theme)[1]} (clic o T per cambiare)`;
+  $("#themeBtn").title = `Theme: ${THEMES.find(([v]) => v === theme)[1]} (click or T to change)`;
 }
 
 function cycleTheme() {
-  const i = THEMES.findIndex(([v]) => v === (S.theme || "bianco"));
+  const i = THEMES.findIndex(([v]) => v === (S.theme || "light"));
   S.theme = THEMES[(i + 1) % THEMES.length][0];
   syncSettings();
   applyTheme();
@@ -646,7 +646,7 @@ $("#themeBtn").addEventListener("click", cycleTheme);
 
 const presetName = $("#presetName");
 function renderPresetName() {
-  presetName.textContent = current || "Personale";
+  presetName.textContent = current || "Custom";
   presetName.classList.toggle("custom", !current);
 }
 
@@ -670,7 +670,7 @@ function renderPresetList() {
     const del = document.createElement("button");
     del.className = "del";
     del.textContent = "×";
-    del.title = "Elimina";
+    del.title = "Delete";
     del.addEventListener("click", async () => applySnapshot(await bridge.invoke("delete_preset", { name })));
     li.append(load, del);
     ul.appendChild(li);
@@ -686,10 +686,10 @@ function presetNote(text) {
 async function savePreset() {
   const input = $("#presetInput");
   const name = input.value.trim() || current || "";
-  if (!name) { presetNote("Serve un nome."); return; }
+  if (!name) { presetNote("A name is needed."); return; }
   applySnapshot(await bridge.invoke("save_preset", { name }));
   input.value = "";
-  presetNote(`«${name}» salvato.`);
+  presetNote(`“${name}” saved.`);
 }
 
 $("#presetSave").addEventListener("click", savePreset);
@@ -700,11 +700,11 @@ $("#presetExport").addEventListener("click", async () => {
   const json = await bridge.invoke("export_preset");
   try {
     await navigator.clipboard.writeText(json);
-    presetNote("Preset copiato negli appunti.");
+    presetNote("Preset copied to the clipboard.");
   } catch {
     $("#importBox").classList.remove("hidden");
     $("#importText").value = json;
-    presetNote("Copia il testo qui sotto.");
+    presetNote("Copy the text below.");
   }
 });
 $("#importDo").addEventListener("click", async () => {
@@ -712,14 +712,14 @@ $("#importDo").addEventListener("click", async () => {
     applySnapshot(await bridge.invoke("import_preset", { json: $("#importText").value }));
     $("#importBox").classList.add("hidden");
     $("#importText").value = "";
-    presetNote("Preset importato.");
+    presetNote("Preset imported.");
   } catch {
-    presetNote("Testo non valido.");
+    presetNote("Invalid text.");
   }
 });
 $("#presetReset").addEventListener("click", async () => {
   applySnapshot(await bridge.invoke("reset_presets"));
-  presetNote("Preset originali ripristinati.");
+  presetNote("Default presets restored.");
 });
 
 // ------------------------------------------------------------------ exploration
@@ -755,8 +755,8 @@ document.querySelectorAll("aside .close").forEach((b) => b.addEventListener("cli
 // ------------------------------------------------------------------ modulators
 
 const SHAPES = [
-  ["sine", "Sinusoide"], ["triangle", "Triangolo"], ["square", "Quadra"], ["saw", "Rampa"],
-  null, ["smooth", "Casuale"], ["steps", "Gradini"], ["perlin", "Perlin"],
+  ["sine", "Sine"], ["triangle", "Triangle"], ["square", "Square"], ["saw", "Saw"],
+  null, ["smooth", "Random"], ["steps", "Steps"], ["perlin", "Perlin"],
 ];
 const RANDOM = new Set(["smooth", "steps", "perlin"]);
 const STEPPED = new Set(["smooth", "steps"]);
@@ -765,17 +765,17 @@ const MAX_MODS = 8;
 
 // Sliders of a modulator card; `when` limits a row to some shapes.
 const MOD_SLIDERS = [
-  { k: "rate", label: "Velocità", min: 0.01, max: 8, log: true, fmt: (v) => (v < 1 ? `${(1 / v).toFixed(1)} s` : `${v.toFixed(2)} Hz`) },
-  { k: "depth", label: "Profondità", min: 0, max: 1, step: 0.001, fmt: pct },
-  { k: "phase", label: "Fase", min: 0, max: 1, step: 0.001, fmt: (v) => `${Math.round(v * 360)}°`, when: (s) => !RANDOM.has(s) },
-  { k: "octaves", label: "Ottave", min: 1, max: 6, step: 1, fmt: (v) => `${Math.round(v)}`, when: (s) => s === "perlin" },
-  { k: "rough", label: "Rugosità", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => s === "perlin" },
-  { k: "walk", label: "Passo", min: 0, max: 1, step: 0.001, fmt: (v) => (v > 0.995 ? "libero" : pct(v)), when: (s) => STEPPED.has(s) },
-  { k: "jitter", label: "Irregolarità", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.005 ? "regolare" : pct(v)), when: (s) => STEPPED.has(s) },
-  { k: "chance", label: "Probabilità", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => STEPPED.has(s) },
-  { k: "glide", label: "Scivolata", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => s === "smooth" },
-  { k: "loopLen", label: "Ricorrenza", min: 0, max: 16, step: 1, fmt: (v) => (v < 2 ? "mai" : `ogni ${Math.round(v)} passi`), when: (s) => STEPPED.has(s) },
-  { k: "mutate", label: "Mutazione", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => STEPPED.has(s) },
+  { k: "rate", label: "Rate", min: 0.01, max: 8, log: true, fmt: (v) => (v < 1 ? `${(1 / v).toFixed(1)} s` : `${v.toFixed(2)} Hz`) },
+  { k: "depth", label: "Depth", min: 0, max: 1, step: 0.001, fmt: pct },
+  { k: "phase", label: "Phase", min: 0, max: 1, step: 0.001, fmt: (v) => `${Math.round(v * 360)}°`, when: (s) => !RANDOM.has(s) },
+  { k: "octaves", label: "Octaves", min: 1, max: 6, step: 1, fmt: (v) => `${Math.round(v)}`, when: (s) => s === "perlin" },
+  { k: "rough", label: "Roughness", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => s === "perlin" },
+  { k: "walk", label: "Step", min: 0, max: 1, step: 0.001, fmt: (v) => (v > 0.995 ? "free" : pct(v)), when: (s) => STEPPED.has(s) },
+  { k: "jitter", label: "Irregularity", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.005 ? "regular" : pct(v)), when: (s) => STEPPED.has(s) },
+  { k: "chance", label: "Chance", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => STEPPED.has(s) },
+  { k: "glide", label: "Glide", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => s === "smooth" },
+  { k: "loopLen", label: "Repeat", min: 0, max: 16, step: 1, fmt: (v) => (v < 2 ? "never" : `every ${Math.round(v)} steps`), when: (s) => STEPPED.has(s) },
+  { k: "mutate", label: "Mutation", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => STEPPED.has(s) },
 ];
 // Modulator fields another modulator can move.
 const MOD_TARGET_KEYS = ["rate", "depth", "phase", "walk", "jitter", "chance", "glide", "mutate", "rough"];
@@ -786,21 +786,21 @@ let modScopes = [];
 function targetOptions(selected, self) {
   const groups = {};
   for (const [k, v] of Object.entries(TARGETS)) (groups[v[4]] ||= []).push([k, v[3]]);
-  const bands = [["eq", "Tutte le bande"], ...BANDS.map((f, i) => [`eq${i}`, `Banda ${ROMAN[i]} · ${f >= 1000 ? `${f / 1000} kHz` : `${Math.round(f)} Hz`}`])];
-  const order = [["Suono", groups.Suono], ["Equalizzatore", [...bands, ...groups.Equalizzatore]], ["Filtro", groups.Filtro], ["Distorsione", groups.Distorsione], ["Spazio", groups.Spazio], ["Visione", groups.Visione], ["Palette", groups.Palette]];
+  const bands = [["eq", "All bands"], ...BANDS.map((f, i) => [`eq${i}`, `Band ${ROMAN[i]} · ${f >= 1000 ? `${f / 1000} kHz` : `${Math.round(f)} Hz`}`])];
+  const order = [["Sound", groups.Sound], ["Equaliser", [...bands, ...groups.Equaliser]], ["Filter", groups.Filter], ["Distortion", groups.Distortion], ["Space", groups.Space], ["Picture", groups.Picture], ["Palette", groups.Palette]];
   if (S.resonators.length) {
-    order.splice(2, 0, ["Risonanze", S.resonators.flatMap((r, j) => RES_SLIDERS.map(({ k, label }) => [`res${r.id}.${k}`, `R${j + 1} · ${label}`]))]);
+    order.splice(2, 0, ["Resonances", S.resonators.flatMap((r, j) => RES_SLIDERS.map(({ k, label }) => [`res${r.id}.${k}`, `R${j + 1} · ${label}`]))]);
   }
   const others = S.mods.map((m, j) => [m, j]).filter(([m]) => m !== self);
   if (others.length) {
-    order.push(["Modulatori", others.flatMap(([m, j]) => MOD_TARGET_KEYS.map((k) => [`mod${m.id}.${k}`, `M${j + 1} · ${modLabel(k)}`]))]);
+    order.push(["Modulators", others.flatMap(([m, j]) => MOD_TARGET_KEYS.map((k) => [`mod${m.id}.${k}`, `M${j + 1} · ${modLabel(k)}`]))]);
   }
   return order.map(([group, items]) => `<optgroup label="${group}">${items.map(([k, l]) => `<option value="${k}"${k === selected ? " selected" : ""}>${l}</option>`).join("")}</optgroup>`).join("");
 }
 
 function addMod(shape) {
   if (S.mods.length >= MAX_MODS) {
-    $("#modNote").textContent = `Al massimo ${MAX_MODS} modulatori.`;
+    $("#modNote").textContent = `At most ${MAX_MODS} modulators.`;
     return;
   }
   const id = S.mods.reduce((a, m) => Math.max(a, m.id), 0) + 1;
@@ -818,7 +818,7 @@ function modsChanged() {
 
 function renderMods() {
   const list = $("#modList");
-  list.innerHTML = S.mods.length ? "" : `<p class="note">Nessun modulatore. Un LFO muove un controllo in un ciclo regolare; uno casuale lo fa vagare.</p>`;
+  list.innerHTML = S.mods.length ? "" : `<p class="note">No modulators. An LFO moves a control in a regular cycle; a random one lets it wander.</p>`;
   modScopes = [];
   S.mods.forEach((m, i) => {
     for (const [k, v] of Object.entries(MOD_DEFAULTS)) m[k] ??= v;
@@ -834,8 +834,8 @@ function renderMods() {
     shapes.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { m.shape = b.dataset.s; sendSettings(); renderMods(); }));
     el.appendChild(shapes);
 
-    if (STEPPED.has(m.shape)) el.appendChild(boundChoices(m, "dist", "Distribuzione", [["uniform", "Uniforme"], ["center", "Centrata"], ["edges", "Estremi"]]));
-    el.appendChild(boundChoices(m, "polarity", "Direzione", [["both", "Entrambe"], ["up", "Sopra"], ["down", "Sotto"]]));
+    if (STEPPED.has(m.shape)) el.appendChild(boundChoices(m, "dist", "Distribution", [["uniform", "Uniform"], ["center", "Centred"], ["edges", "Edges"]]));
+    el.appendChild(boundChoices(m, "polarity", "Direction", [["both", "Both"], ["up", "Above"], ["down", "Below"]]));
     for (const spec of MOD_SLIDERS) {
       if (spec.when && !spec.when(m.shape)) continue;
       el.appendChild(boundSlider(m, spec, spec.k === "depth" ? refreshModFlags : undefined));
@@ -843,10 +843,10 @@ function renderMods() {
     if (RANDOM.has(m.shape)) {
       const seed = document.createElement("span");
       seed.className = "note seed";
-      seed.textContent = m.seed ? `seme ${m.seed}` : "seme libero";
-      const reseed = actionLinks([["Rimescola", () => {
+      seed.textContent = m.seed ? `seed ${m.seed}` : "free seed";
+      const reseed = actionLinks([["Reshuffle", () => {
         m.seed = 1 + Math.floor(Math.random() * 99999);
-        seed.textContent = `seme ${m.seed}`;
+        seed.textContent = `seed ${m.seed}`;
         sendSettings();
       }]]);
       reseed.appendChild(seed);
@@ -893,23 +893,23 @@ function refreshModFlags() {
 
 const MAX_RES = 4;
 const RES_SLIDERS = [
-  { k: "mix", label: "Miscela", min: 0, max: 1, step: 0.001, fmt: orOff("spenta") },
-  { k: "root", label: "Tono", min: 27.5, max: 880, log: true, fmt: (v) => `${noteName(v)} · ${Math.round(v)}` },
-  { k: "feedback", label: "Sostegno", min: 0, max: 1, step: 0.001, fmt: pct },
-  { k: "bright", label: "Brillanza", min: 0, max: 1, step: 0.001, fmt: pct },
-  { k: "detune", label: "Disaccordo", min: 0, max: 1, step: 0.001, fmt: pct },
+  { k: "mix", label: "Mix", min: 0, max: 1, step: 0.001, fmt: orOff("off") },
+  { k: "root", label: "Pitch", min: 27.5, max: 880, log: true, fmt: (v) => `${noteName(v)} · ${Math.round(v)}` },
+  { k: "feedback", label: "Sustain", min: 0, max: 1, step: 0.001, fmt: pct },
+  { k: "bright", label: "Brightness", min: 0, max: 1, step: 0.001, fmt: pct },
+  { k: "detune", label: "Detune", min: 0, max: 1, step: 0.001, fmt: pct },
 ];
-const CHORD_CHOICES = [["unisono", "Unisono"], ["ottava", "Ottava"], ["quinta", "Quinta"], ["maggiore", "Maggiore"], ["minore", "Minore"], ["sospeso", "Sospeso"], ["settima", "Settima"], ["cluster", "Cluster"]];
-const SCALE_CHOICES = [["libera", "Libera"], ["cromatica", "Cromatica"], ["pentatonica", "Pentatonica"], ["maggiore", "Maggiore"], ["minore", "Minore"]];
+const CHORD_CHOICES = [["unison", "Unison"], ["octave", "Octave"], ["fifth", "Fifth"], ["major", "Major"], ["minor", "Minor"], ["sus", "Sus"], ["seventh", "7th"], ["cluster", "Cluster"]];
+const SCALE_CHOICES = [["free", "Free"], ["chromatic", "Chromatic"], ["pentatonic", "Pentatonic"], ["major", "Major"], ["minor", "Minor"]];
 
 function addResonator() {
   if (S.resonators.length >= MAX_RES) {
-    $("#resNote").textContent = `Al massimo ${MAX_RES} risonatori.`;
+    $("#resNote").textContent = `At most ${MAX_RES} resonators.`;
     return;
   }
   const id = S.resonators.reduce((a, r) => Math.max(a, r.id), 0) + 1;
   const root = 110 * [1, 1.5, 2, 3][S.resonators.length];
-  S.resonators.push({ id, on: true, mix: 0.7, root, feedback: 0.7, bright: 0.5, detune: 0.15, chord: "quinta", scale: "libera" });
+  S.resonators.push({ id, on: true, mix: 0.7, root, feedback: 0.7, bright: 0.5, detune: 0.15, chord: "fifth", scale: "free" });
   renderResonators();
   renderMods(); // their target lists name the resonators
   sendSettings();
@@ -918,7 +918,7 @@ $("#addRes").addEventListener("click", addResonator);
 
 function renderResonators() {
   const list = $("#resList");
-  list.innerHTML = S.resonators.length ? "" : `<p class="note">Nessun risonatore: si sente il rumore puro.</p>`;
+  list.innerHTML = S.resonators.length ? "" : `<p class="note">No resonators: you hear the pure noise.</p>`;
   S.resonators.forEach((r, j) => {
     const el = card(`R${j + 1}`, r.on, `<span class="res-note">${noteName(r.root)}</span>`, {
       toggle: () => { r.on = !r.on; sendSettings(); renderResonators(); },
@@ -928,8 +928,8 @@ function renderResonators() {
     for (const spec of RES_SLIDERS) {
       el.appendChild(boundSlider(r, spec, spec.k === "root" ? (v) => { note.textContent = noteName(v); } : undefined));
     }
-    el.appendChild(boundChoices(r, "chord", "Accordo", CHORD_CHOICES));
-    el.appendChild(boundChoices(r, "scale", "Scala", SCALE_CHOICES));
+    el.appendChild(boundChoices(r, "chord", "Chord", CHORD_CHOICES));
+    el.appendChild(boundChoices(r, "scale", "Scale", SCALE_CHOICES));
     list.appendChild(el);
   });
 }

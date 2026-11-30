@@ -8,13 +8,13 @@
 
 /* Themes. The canvases are always drawn as ink on paper; dark themes invert them
    and rotate the hue back, so colours keep their place on the spectrum. */
-html[data-theme="nero"], html[data-theme="colori-nero"] {
+html[data-theme="dark"], html[data-theme="colour-dark"] {
   --ink: #fff;
   --paper: #000;
   --grey: #7a7a7a;
   --faint: #2e2e2e;
 }
-html[data-theme="nero"] canvas, html[data-theme="colori-nero"] canvas {
+html[data-theme="dark"] canvas, html[data-theme="colour-dark"] canvas {
   filter: invert(1) hue-rotate(180deg);
 }
 
@@ -111,7 +111,7 @@ nav .sep { width: 1px; height: 12px; background: var(--ink); margin: 0 10px; }
   transition: transform .4s;
 }
 .theme-btn:hover span { transform: rotate(180deg); }
-html[data-theme^="colori"] .theme-btn span {
+html[data-theme^="colour"] .theme-btn span {
   background: conic-gradient(hsl(350,88%,52%), hsl(60,88%,48%), hsl(150,80%,42%), hsl(220,85%,55%), hsl(290,80%,55%), hsl(350,88%,52%));
 }
 

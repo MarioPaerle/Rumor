@@ -1,4 +1,4 @@
-// Rumor — exploration: Esplora (a new sound), Varia (small moves), Indietro (undo).
+// Rumor — exploration: Explore (a new sound), Vary (small moves), Back (undo).
 // Every change glides from the current sound to the next one.
 "use strict";
 
@@ -34,14 +34,14 @@ function randomSound() {
   if (chance(0.65)) {
     const count = chance(0.35) ? 2 : 1;
     const base = 440 * Math.pow(2, Math.round(between(-33, -8)) / 12);
-    const scale = chance(0.5) ? "libera" : pick(["pentatonica", "maggiore", "minore", "cromatica"]);
+    const scale = chance(0.5) ? "free" : pick(["pentatonic", "major", "minor", "chromatic"]);
     for (let k = 0; k < count; k++) {
       n.resonators.push({
         id: k + 1, on: true,
         mix: count === 1 ? between(0.4, 0.95) : between(0.3, 0.7),
         root: base * (k ? pick([1.5, 2, 3, 4]) : 1),
         feedback: between(0.45, 0.95), bright: between(0.2, 0.85), detune: between(0, 0.5),
-        chord: pick(["unisono", "ottava", "quinta", "quinta", "maggiore", "minore", "sospeso", "settima", "cluster"]),
+        chord: pick(["unison", "octave", "fifth", "fifth", "major", "minor", "sus", "seventh", "cluster"]),
         scale,
       });
     }
@@ -91,16 +91,16 @@ function nearbySound() {
 
 /** Palette families: from one hue to the whole rainbow. */
 function randomPalette(n) {
-  const family = pick(["mono", "mono", "analoga", "analoga", "arcobaleno", "pastello", "notte", "duotono"]);
+  const family = pick(["mono", "mono", "analogous", "analogous", "rainbow", "pastel", "night", "duotone"]);
   const sign = () => pick([-1, 1]);
   n.palHue = rnd() * 360;
   n.palDrift = chance(0.35) ? 0 : between(0.03, 0.4);
   n.palSpread = between(0, 0.5);
   if (family === "mono") { n.palSpan = between(-12, 12); n.palSat = between(0.35, 1); n.palLight = between(0.3, 0.55); n.palSpread = between(0, 0.12); }
-  else if (family === "analoga") { n.palSpan = sign() * between(30, 90); n.palSat = between(0.5, 0.95); n.palLight = between(0.35, 0.55); }
-  else if (family === "arcobaleno") { n.palSpan = sign() * between(240, 360); n.palSat = between(0.7, 1); n.palLight = between(0.4, 0.55); }
-  else if (family === "pastello") { n.palSpan = sign() * between(60, 200); n.palSat = between(0.35, 0.65); n.palLight = between(0.62, 0.75); }
-  else if (family === "notte") { n.palSpan = sign() * between(20, 120); n.palSat = between(0.5, 0.9); n.palLight = between(0.18, 0.32); }
+  else if (family === "analogous") { n.palSpan = sign() * between(30, 90); n.palSat = between(0.5, 0.95); n.palLight = between(0.35, 0.55); }
+  else if (family === "rainbow") { n.palSpan = sign() * between(240, 360); n.palSat = between(0.7, 1); n.palLight = between(0.4, 0.55); }
+  else if (family === "pastel") { n.palSpan = sign() * between(60, 200); n.palSat = between(0.35, 0.65); n.palLight = between(0.62, 0.75); }
+  else if (family === "night") { n.palSpan = sign() * between(20, 120); n.palSat = between(0.5, 0.9); n.palLight = between(0.18, 0.32); }
   else { n.palSpan = sign() * between(150, 200); n.palSat = between(0.6, 1); n.palLight = between(0.38, 0.52); n.palSpread = between(0.4, 0.9); }
   return n;
 }
@@ -117,7 +117,7 @@ function randomGestures(n, filt, dist) {
   const G = [
     [R.length ? 4 : 0, () => {
       const r = anyRes();
-      if (r.scale === "libera") r.scale = pick(["pentatonica", "pentatonica", "minore", "maggiore"]);
+      if (r.scale === "free") r.scale = pick(["pentatonic", "pentatonic", "minor", "major"]);
       return { target: `res${r.id}.root`, shape: "steps", rate: logBetween(0.2, 3), depth: between(0.1, 0.3), loopLen: chance(0.6) ? pick([3, 4, 5, 6, 8, 12, 16]) : 0, mutate: between(0, 0.35), dist: pick(["uniform", "center"]) };
     }],
     [R.length ? 2 : 0, () => ({ target: `res${anyRes().id}.root`, shape: "perlin", rate: logBetween(0.03, 0.3), depth: between(0.03, 0.12), octaves: 1 + Math.floor(rnd() * 3) })],

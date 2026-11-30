@@ -1,9 +1,8 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.png">
-    <img src="brand/logo.png" alt="Rumor" width="560">
-  </picture>
+  <img src="brand/icon-1024.png" alt="Rumor" width="220">
 </p>
+
+<h1 align="center">Rumor</h1>
 
 <p align="center"><em>Rumor</em> is Latin for a murmur, a low noise. This is a little Mac app that makes one.</p>
 
@@ -21,8 +20,6 @@ The window is just a white page with the sound drawn across it. Every knob chang
   <img src="brand/screenshot-dark.png" alt="The same sound in the colour theme" width="820">
 </p>
 
-The interface speaks Italian, the noise speaks every language.
-
 ## What's inside
 
 - **White ↔ pink noise**, a 10-band EQ, low and high cuts, stereo width, pan.
@@ -30,7 +27,7 @@ The interface speaks Italian, the noise speaks every language.
 - **A resonant filter** and **four kinds of distortion** (soft, hard, fold, bitcrush).
 - **Reverb**, a slow "breath" swell, fades and a sleep timer.
 - **Modulation**: regular LFOs, random ones (with control over *how* random: distribution, step size, irregular timing, loops that slowly mutate) and Perlin noise. LFOs can move other LFOs.
-- **Esplora** rolls a new sound for you; **Varia** nudges the one you have; **Indietro** takes you back.
+- **Explore** rolls a new sound for you; **Vary** nudges the one you have; **Back** takes you back.
 - Presets you can save, copy and paste.
 - Black, white and colour themes, with a palette you can play with (and modulate, of course).
 - The Mac's play/pause and skip keys work: skip moves between presets.

@@ -671,7 +671,7 @@ mod tests {
             feedback: 0.8,
             bright: 0.5,
             detune: 0.0,
-            chord: Chord::Unisono,
+            chord: Chord::Unison,
             ..Default::default()
         }]);
         let ratio = wet / dry;
