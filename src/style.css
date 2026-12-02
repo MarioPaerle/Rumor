@@ -88,6 +88,19 @@ header {
   margin: 0 auto 0 48px;
 }
 .explore { position: relative; }
+.drift-control { display: flex; align-items: baseline; gap: 5px; }
+.drift-control select {
+  font: inherit;
+  font-size: 10px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 0;
+  cursor: pointer;
+}
+#drift[aria-pressed="true"] { border-bottom-color: var(--ink); }
+@media (max-width: 1080px) {
+  .explore { gap: 14px; margin-left: 24px; }
+}
 .explore .link.off { pointer-events: none; }
 .explore .filters { color: var(--grey); }
 .explore .filters.active, .explore .filters:hover { color: var(--ink); }

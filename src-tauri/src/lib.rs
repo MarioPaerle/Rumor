@@ -301,6 +301,7 @@ fn load_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T
 
 fn on_media(app: &AppHandle, ev: MediaControlEvent) {
     let st = app.state::<App>();
+    let preset_changed = matches!(ev, MediaControlEvent::Next | MediaControlEvent::Previous);
     match ev {
         MediaControlEvent::Play => st.settings.write().playing = true,
         MediaControlEvent::Pause | MediaControlEvent::Stop => st.settings.write().playing = false,
@@ -313,7 +314,12 @@ fn on_media(app: &AppHandle, ev: MediaControlEvent) {
         _ => return,
     }
     st.dirty.store(true, Ordering::Relaxed);
-    broadcast(app);
+    if preset_changed {
+        broadcast(app);
+    } else {
+        let _ = app.emit("transport", st.settings.read().playing);
+        now_playing(app);
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
