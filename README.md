@@ -6,6 +6,8 @@
 
 <p align="center"><em>Rumor</em> is Latin for a murmur, a low noise. This is a little Mac app that makes one.</p>
 
+<p align="center"><a href="https://github.com/MarioPaerle/Rumor/releases/latest/download/Rumor.dmg"><b>Download Rumor for Mac</b></a> · Apple Silicon · <a href="https://github.com/MarioPaerle/Rumor/releases/latest">all releases</a></p>
+
 ---
 
 White noise, pink noise, and everything that happens when you start leaning on them.
@@ -32,6 +34,12 @@ The window is just a white page with the sound drawn across it. Every knob chang
 - Black, white and colour themes, with a palette you can play with (and modulate, of course).
 - The Mac's play/pause and skip keys work: skip moves between presets.
 - It reopens exactly as you left it.
+
+## Download
+
+Grab **[Rumor.dmg](https://github.com/MarioPaerle/Rumor/releases/latest/download/Rumor.dmg)**, open it and drag Rumor into Applications. It runs on Apple Silicon Macs (M1 and later).
+
+Rumor isn't signed with an Apple developer certificate, so the first time macOS will say it can't check it. Click **Done**, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only do this once. (Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Rumor.app`.)
 
 ## Keys
 
