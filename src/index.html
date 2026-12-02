@@ -13,9 +13,18 @@
     <div class="mark" data-tauri-drag-region>Rumor</div>
     <div class="explore" data-tauri-drag-region>
       <button class="link" id="explore" title="A new sound (R)">Explore</button>
+      <div class="drift-control">
+        <button class="link" id="drift" aria-pressed="false" title="Glide through random sounds while playing">Drift</button>
+        <select id="driftInterval" aria-label="Time between Drift sounds" title="Time between Drift sounds">
+          <option value="15">15 s</option>
+          <option value="30" selected>30 s</option>
+          <option value="60">1 min</option>
+          <option value="120">2 min</option>
+        </select>
+      </div>
       <button class="link" id="vary" title="Small variations (V)">Vary</button>
       <button class="link off" id="undo" title="Step back (⌘Z)">Back</button>
-      <button class="link filters" id="exploreFilter" title="What Explore and Vary may change">Filters</button>
+      <button class="link filters" id="exploreFilter" title="What Explore, Drift and Vary may change">Filters</button>
       <div class="explore-menu" id="exploreMenu" hidden></div>
     </div>
     <nav>

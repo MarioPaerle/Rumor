@@ -1,5 +1,4 @@
-// Rumor — exploration: Explore (a new sound), Vary (small moves), Back (undo).
-// Every change glides from the current sound to the next one.
+// Rumor — exploration: Explore, Drift, Vary and Back.
 "use strict";
 
 // Never touched by exploration: transport, timing and the look.
@@ -24,6 +23,7 @@ const FAST = 1.2; // Hz: above this a modulator counts as a fast move
 /** Which explore group a setting belongs to. */
 function groupOf(key) {
   if (key === "color" || key.startsWith("eq") || key.endsWith("Cut")) return "tone";
+  if (key === "volume") return "volume";
   if (key.startsWith("filter")) return "filter";
   if (key.startsWith("dist")) return "distortion";
   if (key.startsWith("pal") || /^v[A-Z]/.test(key)) return "picture";
@@ -42,9 +42,9 @@ const logBetween = (a, b) => a * Math.pow(b / a, rnd());
 const gauss = () => (rnd() + rnd() + rnd() - 1.5) / 0.5;
 
 /** A random but coherent sound: every module has a sensible range and a chance of being on. */
-function randomSound() {
+function randomSound(choices = null) {
   const n = clone(S);
-  n.color = chance(0.25) ? between(0, 0.4) : between(0.5, 1);
+  n.color = choices ? rnd() : chance(0.25) ? between(0, 0.4) : between(0.5, 1);
   // EQ: two or three soft hills and valleys rather than independent bands.
   const R = S.eqRange;
   const bumps = Array.from({ length: 2 + Math.floor(rnd() * 2) }, () => [between(0, 9), between(-1, 1) * R * 0.75, between(0.8, 2.2)]);
@@ -56,8 +56,8 @@ function randomSound() {
   n.pan = chance(0.3) ? between(-0.35, 0.35) : 0;
   // Resonators make the drones. Sometimes two, a fifth or an octave apart.
   n.resonators = [];
-  if (chance(0.65)) {
-    const count = chance(0.35) ? 2 : 1;
+  const count = choices?.resonances ?? (chance(0.65) ? (chance(0.35) ? 2 : 1) : 0);
+  if (count) {
     const base = 440 * Math.pow(2, Math.round(between(-33, -8)) / 12);
     const scale = chance(0.5) ? "free" : pick(["pentatonic", "major", "minor", "chromatic"]);
     for (let k = 0; k < count; k++) {
@@ -71,32 +71,38 @@ function randomSound() {
       });
     }
   }
-  n.filterMode = chance(0.5) ? pick(["lp", "lp", "lp", "bp", "bp", "hp"]) : "off";
+  n.filterMode = choices?.filterMode ?? (chance(0.5) ? pick(["lp", "lp", "lp", "bp", "bp", "hp"]) : "off");
   n.filterFreq = logBetween(200, 6000);
   n.filterRes = between(0, 0.75);
-  n.distMode = chance(0.4) ? pick(["soft", "soft", "hard", "fold", "fold", "crush"]) : "off";
+  n.distMode = choices?.distMode ?? (chance(0.4) ? pick(["soft", "soft", "hard", "fold", "fold", "crush"]) : "off");
   n.distDrive = between(0.1, 0.65);
   n.distTone = logBetween(2000, 20000);
   n.distMix = between(0.3, 0.9);
-  n.reverbMix = chance(0.25) ? 0 : between(0.1, 0.65);
+  n.reverbMix = (choices?.reverb ?? !chance(0.25)) ? between(0.1, 0.65) : 0;
   n.reverbSize = between(0.4, 0.95);
   n.reverbDamp = between(0.2, 0.8);
   n.reverbPredelay = between(0, 90);
-  n.breathDepth = chance(0.4) ? between(0.2, 0.7) : 0;
+  n.breathDepth = (choices?.breath ?? chance(0.4)) ? between(0.2, 0.7) : 0;
   n.breathRate = logBetween(0.04, 0.2);
   n.vTwist = between(0.2, 0.9);
   n.vSpeed = between(0.2, 0.7);
   n.vTrail = between(0.15, 0.7);
   n.vGrain = between(0.3, 0.8);
+  if (choices) {
+    n.reverbWidth = between(0.3, 1);
+    n.vStrands = between(0.3, 0.8);
+    n.vWeight = between(0.25, 0.75);
+    n.vHeight = between(0.3, 0.85);
+  }
   for (const k of Object.keys(n)) {
     if (typeof n[k] === "number" || k === "eq" || k === "filterMode" || k === "distMode") {
       if (!allowed(groupOf(k))) n[k] = clone(S[k]);
     }
   }
-  if (!allowed("resonances")) n.resonators = clone(S.resonators);
-  n.mods = allowed("modulation")
-    ? randomGestures(n, n.filterMode !== "off", n.distMode !== "off")
-    : clone(S.mods);
+  if (!allowed("resonances") || (choices && !allowed("pitch"))) n.resonators = clone(S.resonators);
+  if (!allowed("modulation")) n.mods = clone(S.mods);
+  else if (choices) n.mods = choices.modulation ? randomDriftMods(n) : [];
+  else n.mods = randomGestures(n, n.filterMode !== "off", n.distMode !== "off");
   for (const k of KEEP) n[k] = S[k];
   return n;
 }
@@ -206,11 +212,9 @@ function randomGestures(n, filt, dist) {
 
 /** Glide from the current sound to `target`. Discrete choices switch at once. */
 function morphTo(target, ms = 1500, remember = true) {
-  if (remember) {
-    undoStack.push(clone(S));
-    if (undoStack.length > MAX_UNDO) undoStack.shift();
-  }
-  renderUndo();
+  stopDrift();
+  if (remember) rememberSound();
+  else renderUndo();
   const from = clone(S);
   for (const k of Object.keys(target)) if (typeof target[k] !== "number" && k !== "eq") S[k] = clone(target[k]);
   renderMods();
@@ -237,8 +241,162 @@ function morphTo(target, ms = 1500, remember = true) {
   });
 }
 
+function rememberSound() {
+  undoStack.push(clone(S));
+  if (undoStack.length > MAX_UNDO) undoStack.shift();
+  renderUndo();
+}
+
 function renderUndo() {
   $("#undo").classList.toggle("off", !undoStack.length);
+}
+
+// Drift visits every enabled combination of module states once per shuffled
+// cycle. The values within each combination are freshly sampled.
+function driftChoices() {
+  const dimensions = [
+    ["filterMode", "filter", ["off", "lp", "bp", "hp"]],
+    ["distMode", "distortion", ["off", "soft", "hard", "fold", "crush"]],
+    ["resonances", "resonances", allowed("pitch") ? [0, 1, 2, 3, 4] : []],
+    ["reverb", "space", [false, true]],
+    ["breath", "space", [false, true]],
+    ["modulation", "modulation", [false, true]],
+  ];
+  let choices = [{}];
+  for (const [key, group, values] of dimensions) {
+    if (values.length && allowed(group)) {
+      choices = choices.flatMap((choice) => values.map((value) => ({ ...choice, [key]: value })));
+    }
+  }
+  for (let i = choices.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [choices[i], choices[j]] = [choices[j], choices[i]];
+  }
+  return choices;
+}
+
+function randomDriftMods(sound) {
+  const targets = ["eq", ...Object.keys(TARGETS)].filter((key) => {
+    const group = groupOf(key);
+    if (!allowed(group) || (key.startsWith("pal") && !isColourTheme())) return false;
+    if (group === "filter" && sound.filterMode === "off") return false;
+    if (group === "distortion" && sound.distMode === "off") return false;
+    if (key.startsWith("reverb") && !sound.reverbMix) return false;
+    return !key.startsWith("breath") || sound.breathDepth > 0;
+  });
+  if (allowed("resonances")) {
+    for (const r of sound.resonators) {
+      const keys = allowed("pitch") ? ["mix", "bright", "detune", "feedback", "root"] : ["mix", "bright", "detune", "feedback"];
+      targets.push(...keys.map((key) => `res${r.id}.${key}`));
+    }
+  }
+  const mods = [];
+  const count = 1 + Math.floor(rnd() * MAX_MODS);
+  while (mods.length < count && targets.length) {
+    const [target] = targets.splice(Math.floor(rnd() * targets.length), 1);
+    mods.push({
+      ...MOD_DEFAULTS,
+      id: mods.length + 1, on: true, target,
+      shape: pick(["sine", "triangle", "square", "saw", "smooth", "steps", "perlin"]),
+      rate: logBetween(0.02, allowed("fast") && chance(0.25) ? 5 : 0.6),
+      depth: target.endsWith(".root") ? between(0.02, 0.12) : between(0.05, 0.3),
+      polarity: target === "volume" ? "down" : "both",
+      phase: rnd(), seed: Math.floor(rnd() * 0x100000000),
+    });
+    if (chance(0.25)) {
+      const key = allowed("fast") ? pick(["rate", "depth"]) : "depth";
+      targets.push(`mod${mods.length}.${key}`);
+    }
+  }
+  return mods;
+}
+
+const DRIFT_TICK_MS = 50;
+let drift = null;
+
+function stopDrift() {
+  if (!drift) return;
+  clearInterval(drift.timer);
+  drift = null;
+  $("#drift").setAttribute("aria-pressed", "false");
+}
+
+function toggleDrift() {
+  if (drift) { stopDrift(); return; }
+  if (!S) return;
+  morphId = null;
+  $("#drift").setAttribute("aria-pressed", "true");
+  drift = { timer: setInterval(tickDrift, DRIFT_TICK_MS), last: performance.now(), choices: [], transition: null, started: false };
+}
+
+function beginDriftTransition() {
+  if (!drift.choices.length) drift.choices = driftChoices();
+  const from = clone(S);
+  const to = randomSound(drift.choices.pop());
+  if (isColourTheme() && allowed("picture")) randomPalette(to);
+  return {
+    from, to, elapsed: 0, duration: Number($("#driftInterval").value) * 1000,
+    keys: Object.keys(to).filter((key) => typeof to[key] === "number" && !KEEP.includes(key) && from[key] !== to[key]),
+    resonators: JSON.stringify(from.resonators) !== JSON.stringify(to.resonators),
+    mods: JSON.stringify(from.mods) !== JSON.stringify(to.mods),
+    swapped: false,
+  };
+}
+
+function tickDrift() {
+  const now = performance.now();
+  // Keep the glide smooth if the computer has just woken or a timer fired late.
+  const dt = Math.min(now - drift.last, 2 * DRIFT_TICK_MS);
+  drift.last = now;
+  if (!S.playing) return;
+  if (!drift.started) {
+    rememberSound();
+    drift.started = true;
+  }
+  const move = (drift.transition ||= beginDriftTransition());
+  move.elapsed += dt;
+  const progress = clamp(move.elapsed / move.duration, 0, 1);
+  applyDriftTransition(move, progress);
+  if (progress === 1) drift.transition = null;
+}
+
+function applyDriftTransition(move, progress) {
+  const { from, to, keys } = move;
+  const e = easeInOut(progress);
+  for (const key of keys) {
+    const a = from[key], b = to[key];
+    if (progress === 1) S[key] = b;
+    else if (key === "palHue") {
+      const delta = ((b - a + 540) % 360) - 180;
+      S[key] = (a + delta * e + 360) % 360;
+    } else {
+      S[key] = LOG_KEYS.has(key) && a > 0 && b > 0 ? Math.exp(lerp(Math.log(a), Math.log(b), e)) : lerp(a, b, e);
+    }
+  }
+  S.eq = progress === 1 ? to.eq.slice() : from.eq.map((a, i) => lerp(a, to.eq[i], e));
+  // The DSP eases the wet signal to dry in Off mode. Give it time to settle
+  // before changing algorithms, so a filter or distortion can change quietly.
+  for (const key of ["filterMode", "distMode"]) {
+    if (from[key] !== to[key] && progress >= 0.45) {
+      S[key] = progress < 0.55 ? "off" : to[key];
+    }
+  }
+  // Fade out the old resonators and modulators before swapping their topology.
+  const incoming = progress >= 0.5;
+  const fade = incoming
+    ? easeInOut(clamp((progress - 0.55) / 0.45, 0, 1))
+    : 1 - easeInOut(clamp(progress / 0.45, 0, 1));
+  const source = incoming ? to : from;
+  if (from.distMode !== to.distMode) S.distMix = source.distMix * fade;
+  const swap = incoming && !move.swapped;
+  if (swap) move.swapped = true;
+  for (const [key, amount] of [["resonators", "mix"], ["mods", "depth"]]) {
+    if (!move[key]) continue;
+    if (swap) S[key] = clone(source[key]);
+    S[key].forEach((item, i) => { item[amount] = source[key][i][amount] * fade; });
+  }
+  sendDriftSettings();
+  refreshDriftDisplay(swap || progress === 1);
 }
 
 function explore() {
@@ -276,6 +434,10 @@ function toggleExploreGroup(g) {
   else if (off.has(g)) off.delete(g);
   else off.add(g);
   S.exploreOff = EXPLORE_GROUPS.map(([k]) => k).filter((k) => off.has(k));
+  if (drift) {
+    drift.choices = [];
+    drift.transition = null;
+  }
   renderExploreMenu();
   sendSettings(false);
 }

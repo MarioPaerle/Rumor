@@ -116,13 +116,19 @@ let meter = { level: 0, breath: 1, env: 0, mods: [], live: null };
 const D = { eq: new Array(10).fill(0) }; // displayed values: eased toward the modulated ones
 
 let sendQueued = false;
+function markSoundEdited() {
+  if (current === null) return;
+  current = null;
+  bridge.invoke("mark_custom");
+  renderPresetName();
+  renderPresetList();
+}
+
 /** Send S to the engine, at most once per frame. `custom` marks the sound as edited. */
 function sendSettings(custom = true) {
-  if (custom && current !== null) {
-    current = null;
-    bridge.invoke("mark_custom");
-    renderPresetName();
-    renderPresetList();
+  if (custom) {
+    stopDrift();
+    markSoundEdited();
   }
   if (sendQueued) return;
   sendQueued = true;
@@ -132,7 +138,14 @@ function sendSettings(custom = true) {
   });
 }
 
+// Drift publishes on its timer because animation frames pause when minimized.
+function sendDriftSettings() {
+  markSoundEdited();
+  bridge.invoke("set_settings", { settings: S });
+}
+
 function applySnapshot(snap) {
+  stopDrift();
   S = snap.settings;
   S.mods ||= [];
   S.resonators ||= [];
@@ -247,14 +260,19 @@ const playBtn = $("#play");
 playBtn.addEventListener("click", togglePlay);
 
 function togglePlay() {
-  S.playing = !S.playing;
-  if (S.playing) sleepStart = performance.now();
-  renderPlay();
+  setPlaying(!S.playing);
   sendSettings(false);
+}
+
+function setPlaying(playing) {
+  if (playing && !S.playing) sleepStart = performance.now();
+  S.playing = playing;
+  renderPlay();
 }
 
 function renderPlay() {
   playBtn.classList.toggle("on", S.playing);
+  playBtn.setAttribute("aria-label", S.playing ? "Pause" : "Play");
   $("#playCaption").textContent = S.playing ? (D.color < 0.5 ? "white noise" : "pink noise") : "silence";
 }
 
@@ -651,6 +669,7 @@ function renderPresetName() {
 }
 
 async function stepPreset(dir) {
+  stopDrift();
   applySnapshot(await bridge.invoke("step_preset", { dir }));
 }
 $("#prev").addEventListener("click", () => stepPreset(-1));
@@ -666,7 +685,10 @@ function renderPresetList() {
     const load = document.createElement("button");
     load.className = "name";
     load.textContent = name;
-    load.addEventListener("click", async () => applySnapshot(await bridge.invoke("load_preset", { name })));
+    load.addEventListener("click", async () => {
+      stopDrift();
+      applySnapshot(await bridge.invoke("load_preset", { name }));
+    });
     const del = document.createElement("button");
     del.className = "del";
     del.textContent = "×";
@@ -687,6 +709,7 @@ async function savePreset() {
   const input = $("#presetInput");
   const name = input.value.trim() || current || "";
   if (!name) { presetNote("A name is needed."); return; }
+  stopDrift();
   applySnapshot(await bridge.invoke("save_preset", { name }));
   input.value = "";
   presetNote(`“${name}” saved.`);
@@ -708,6 +731,7 @@ $("#presetExport").addEventListener("click", async () => {
   }
 });
 $("#importDo").addEventListener("click", async () => {
+  stopDrift();
   try {
     applySnapshot(await bridge.invoke("import_preset", { json: $("#importText").value }));
     $("#importBox").classList.add("hidden");
@@ -718,6 +742,7 @@ $("#importDo").addEventListener("click", async () => {
   }
 });
 $("#presetReset").addEventListener("click", async () => {
+  stopDrift();
   applySnapshot(await bridge.invoke("reset_presets"));
   presetNote("Default presets restored.");
 });
@@ -725,6 +750,7 @@ $("#presetReset").addEventListener("click", async () => {
 // ------------------------------------------------------------------ exploration
 
 $("#explore").addEventListener("click", explore);
+$("#drift").addEventListener("click", toggleDrift);
 $("#vary").addEventListener("click", vary);
 $("#undo").addEventListener("click", undo);
 $("#exploreFilter").addEventListener("click", (e) => {
@@ -979,6 +1005,20 @@ function refreshAll(skipLists = false) {
   flagModulatedRows();
 }
 
+function refreshDriftDisplay(updateLists) {
+  if (updateLists) {
+    renderResonators();
+    renderMods();
+  }
+  if (document.hidden) return;
+  syncDisplay();
+  renderKnobs();
+  renderPlay();
+  renderEq();
+  if (isOpen("settings")) syncSettings();
+  flagModulatedRows();
+}
+
 // ------------------------------------------------------------------ keyboard
 
 document.addEventListener("keydown", (e) => {
@@ -987,7 +1027,7 @@ document.addEventListener("keydown", (e) => {
   if ((t.tagName === "INPUT" && t.type !== "range") || t.tagName === "SELECT") return;
   const onSlider = t.type === "range"; // arrows belong to the focused slider
   const plain = !e.metaKey;
-  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  if (e.code === "Space" && t.id !== "drift") { e.preventDefault(); togglePlay(); }
   else if (e.key === "ArrowLeft" && !onSlider) { e.preventDefault(); stepPreset(-1); }
   else if (e.key === "ArrowRight" && !onSlider) { e.preventDefault(); stepPreset(1); }
   else if (e.key === "ArrowUp") { e.preventDefault(); setVolume(S.volume + 0.04); }
@@ -1021,6 +1061,10 @@ function frame(now) {
   window.addEventListener("resize", resizeCanvas);
   applySnapshot(await bridge.invoke("get_state"));
   bridge.listen("state", applySnapshot);
+  bridge.listen("transport", setPlaying);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && drift) refreshDriftDisplay(true);
+  });
   setInterval(async () => {
     try { meter = await bridge.invoke("get_meter"); } catch {}
   }, 40);
