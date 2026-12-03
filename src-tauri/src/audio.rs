@@ -1,5 +1,6 @@
 //! The audio engine: a cpal output stream fed by the noise → EQ → space chain.
 
+use crate::drum::Drums;
 use crate::dsp::{
     shape_fold, shape_hard, shape_soft, smooth_coef, soft_clip, Agc, Biquad, Coefs, CombVoice,
     Crusher, Reverb, Source, Svf, EQ_FREQS,
@@ -28,6 +29,8 @@ pub struct Shared {
     engine: OnceLock<Arc<Mutex<Engine>>>,
     /// The stream is stopped: nothing renders until it starts again.
     stopped: AtomicBool,
+    /// Drums struck by hand, waiting for the next block.
+    hits: Mutex<Vec<u32>>,
 }
 
 impl Shared {
@@ -38,7 +41,14 @@ impl Shared {
             waker: OnceLock::new(),
             engine: OnceLock::new(),
             stopped: AtomicBool::new(false),
+            hits: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Strike drum `id` now; starts the stream if it was stopped.
+    pub fn hit(&self, id: u32) {
+        self.hits.lock().push(id);
+        self.wake();
     }
 
     /// While the stream is stopped, bring the modulators up to now so the picture keeps following them.
@@ -76,6 +86,8 @@ pub struct Meter {
     level: AtomicU32,
     breath: AtomicU32,
     env: AtomicU32,
+    /// Recent peak of the drums, for the picture.
+    drum: AtomicU32,
     mods: [AtomicU32; MAX_MODS],
     /// The settings as currently modulated (None when no modulator runs).
     live: Mutex<Option<Settings>>,
@@ -96,6 +108,9 @@ impl Meter {
             Self::get(&self.breath),
             Self::get(&self.env),
         )
+    }
+    pub fn drum(&self) -> f32 {
+        Self::get(&self.drum)
     }
     pub fn mods(&self) -> Vec<f32> {
         self.mods.iter().map(Self::get).collect()
@@ -225,6 +240,10 @@ struct Engine {
     dist_tone: [Biquad; 2],
     crush: [Crusher; 2],
     dist_agc: Agc,
+    // ----- drums and the tempo clock
+    drums: Drums,
+    beats: f64,
+    was_playing: bool,
 }
 
 impl Engine {
@@ -274,6 +293,9 @@ impl Engine {
             dist_tone: [Biquad::default(); 2],
             crush: [Crusher::default(), Crusher::default()],
             dist_agc: Agc::new(sr, 0.4),
+            drums: Drums::new(sr),
+            beats: 0.0,
+            was_playing: false,
             base: p.clone(),
             mods: Mods::new(),
             p,
@@ -407,6 +429,7 @@ impl Engine {
             self.p.clone_from(&self.base);
         }
         if active {
+            self.mods.beats = self.beats;
             self.mods.apply(&mut self.p, frames as f32 / self.sr);
         }
         if let Some(mut live) = self.meter.live.try_lock() {
@@ -525,6 +548,7 @@ impl Engine {
         let now = Instant::now();
         let elapsed = now.duration_since(self.caught_up).as_secs_f32();
         self.caught_up = now;
+        self.beats += (elapsed * self.p.bpm / 60.0) as f64;
         self.sync(shared, (elapsed * self.sr) as usize);
     }
 
@@ -567,8 +591,27 @@ impl Engine {
         let rev_width = p.reverb_width.clamp(0.0, 1.0);
         let predelay = p.reverb_predelay.clamp(0.0, 240.0);
 
+        // Drums: those struck by hand, then the ones that keep time while playing.
+        self.drums.set(&self.p.drums);
+        if let Some(mut hits) = shared.hits.try_lock() {
+            for id in hits.drain(..) {
+                if let Some(d) = self.p.drums.iter().find(|d| d.id == id) {
+                    self.drums.hit(d, 1.0);
+                }
+            }
+        }
+        let hall = self.p.hall();
+        let pattern = self.p.playing && self.p.drums.iter().any(|d| d.on && d.every > 0.0);
+        let beat_step = (self.p.bpm.clamp(20.0, 300.0) / 60.0 / self.sr) as f64;
+        // Pressing play starts a new bar: the first stroke lands at once.
+        if self.p.playing && !self.was_playing {
+            self.beats = -beat_step * 0.5;
+        }
+        self.was_playing = self.p.playing;
+        let drums_live = pattern || self.drums.busy();
+
         // Fully silent and settled: skip the work, and offer to stop the stream.
-        if self.env <= 0.0 && env_target == 0.0 {
+        if self.env <= 0.0 && env_target == 0.0 && !drums_live {
             out.fill(0.0);
             self.level = 0.0;
             Meter::set(&self.meter.level, 0.0);
@@ -595,6 +638,11 @@ impl Engine {
         let mut energy = 0.0f32;
         let mut breath_g = 1.0;
         for frame in out.chunks_exact_mut(channels.max(1)) {
+            let before = self.beats;
+            self.beats += beat_step;
+            if pattern {
+                self.keep_time(before);
+            }
             if self.env < env_target {
                 self.env = (self.env + fade_step).min(1.0);
             } else if self.env > env_target {
@@ -662,9 +710,15 @@ impl Engine {
             l *= gl;
             r *= gr;
 
-            let vol = self.volume.next(vol_t) * env * 1.6;
-            l = soft_clip(l * vol);
-            r = soft_clip(r * vol);
+            let master = self.volume.next(vol_t) * 1.6;
+            let vol = master * env;
+            let (dl, dr) = if drums_live {
+                self.drums.next(&hall)
+            } else {
+                (0.0, 0.0)
+            };
+            l = soft_clip(l * vol + dl * master);
+            r = soft_clip(r * vol + dr * master);
             energy += l * l + r * r;
 
             frame[0] = l;
@@ -678,6 +732,19 @@ impl Engine {
         Meter::set(&self.meter.level, self.level);
         Meter::set(&self.meter.breath, breath_g);
         Meter::set(&self.meter.env, self.env);
+        Meter::set(&self.meter.drum, self.drums.env);
+    }
+
+    /// Strike every drum whose beat falls between `before` and now; the bar's first beat is accented.
+    #[inline]
+    fn keep_time(&mut self, before: f64) {
+        for d in self.p.drums.iter().filter(|d| d.on && d.every > 0.0) {
+            let every = d.every as f64;
+            if (self.beats / every).floor() > (before / every).floor() {
+                let downbeat = (self.beats / 4.0).floor() > (before / 4.0).floor();
+                self.drums.hit(d, if downbeat { 1.0 } else { 0.8 });
+            }
+        }
     }
 }
 
@@ -758,7 +825,9 @@ pub fn start(shared: Arc<Shared>, meter: Arc<Meter>) {
             let _ = shared.waker.set(std::thread::current());
             let mut running = false;
             loop {
-                let wanted = !meter.idle.load(Ordering::Relaxed) || shared.read().playing;
+                let wanted = !meter.idle.load(Ordering::Relaxed)
+                    || shared.read().playing
+                    || !shared.hits.lock().is_empty();
                 if wanted && !running {
                     shared.catch_up();
                     shared.stopped.store(false, Ordering::Release);
@@ -785,6 +854,7 @@ pub fn start(shared: Arc<Shared>, meter: Arc<Meter>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drum::Drum;
     use crate::settings::{Chord, Resonator};
 
     const SR: f32 = 48000.0;
@@ -792,6 +862,79 @@ mod tests {
     fn engine(s: Settings) -> (Engine, Shared) {
         let shared = Shared::new(s);
         (Engine::new(SR, &shared, Arc::new(Meter::default())), shared)
+    }
+
+    /// Peak of each 0.1 s window over `seconds`, stereo interleaved.
+    fn peaks(e: &mut Engine, shared: &Shared, seconds: f32) -> Vec<f32> {
+        let mut buf = vec![0.0f32; (SR * 0.1) as usize * 2];
+        (0..(seconds * 10.0) as usize)
+            .map(|_| {
+                e.process(&mut buf, 2, shared);
+                assert!(buf.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+                buf.iter().fold(0.0f32, |a, v| a.max(v.abs()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_drum_struck_while_paused_sounds_then_lets_the_stream_stop() {
+        let s = Settings {
+            volume: 0.8,
+            drums: vec![Drum::default()],
+            ..Default::default()
+        };
+        let (mut e, shared) = engine(s);
+        peaks(&mut e, &shared, 0.3);
+        assert!(
+            e.meter.idle.load(Ordering::Relaxed),
+            "silent before the hit"
+        );
+        shared.hit(1);
+        let p = peaks(&mut e, &shared, 25.0);
+        assert!(
+            p[..5].iter().any(|v| *v > 0.1),
+            "the hit is heard: {:?}",
+            &p[..5]
+        );
+        assert!(
+            !e.drums.busy() && e.meter.idle.load(Ordering::Relaxed),
+            "the tail ends and the stream may stop"
+        );
+    }
+
+    #[test]
+    fn the_pattern_keeps_time() {
+        // 120 BPM, a hit every 2 beats: a stroke each second.
+        let drum = Drum {
+            every: 2.0,
+            decay: 0.3,
+            send: 0.0,
+            ensemble: 1.0,
+            ..Drum::default()
+        };
+        let s = Settings {
+            playing: true,
+            volume: 0.0,
+            bpm: 120.0,
+            drums: vec![drum],
+            ..Default::default()
+        };
+        let (mut e, shared) = engine(s);
+        let mut buf = vec![0.0f32; 480 * 2];
+        let mut onsets = Vec::new();
+        let mut prev = 0.0f32;
+        for block in 0..(SR as usize * 4 / 480) {
+            e.process(&mut buf, 2, &shared);
+            let env = e.drums.env;
+            if env > 0.05 && prev < 0.01 {
+                onsets.push(block as f32 * 480.0 / SR);
+            }
+            prev = env;
+        }
+        assert_eq!(onsets.len(), 4, "{onsets:?}");
+        for w in onsets.windows(2) {
+            assert!((w[1] - w[0] - 1.0).abs() < 0.02, "{onsets:?}");
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The single settings object shared by the UI, the audio thread and presets.
 
+use crate::drum::{Drum, HallParams};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,6 +66,27 @@ pub struct Settings {
     pub pal_light: f32,
     pub pal_drift: f32,
     pub pal_spread: f32,
+    // ----- tempo and drums
+    /// Beats per minute: the clock of the drums and of tempo-synced LFOs.
+    pub bpm: f32,
+    pub drums: Vec<Drum>,
+    pub drum_hall_mix: f32,
+    pub drum_hall_size: f32,
+    pub drum_hall_decay: f32,
+    pub drum_hall_damp: f32,
+    pub drum_hall_predelay: f32,
+}
+
+impl Settings {
+    pub fn hall(&self) -> HallParams {
+        HallParams {
+            mix: self.drum_hall_mix,
+            size: self.drum_hall_size,
+            decay: self.drum_hall_decay,
+            damp: self.drum_hall_damp,
+            predelay: self.drum_hall_predelay,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -235,6 +257,8 @@ pub struct Modulator {
     pub octaves: f32,
     /// Perlin: weight of the finer octaves.
     pub rough: f32,
+    /// Beats per cycle, locked to the tempo; 0 = free, following `rate`.
+    pub sync: f32,
 }
 
 impl Default for Modulator {
@@ -258,12 +282,14 @@ impl Default for Modulator {
             seed: 0,
             octaves: 3.0,
             rough: 0.5,
+            sync: 0.0,
         }
     }
 }
 
 impl Default for Settings {
     fn default() -> Self {
+        let hall = HallParams::default();
         Settings {
             playing: false,
             volume: 0.55,
@@ -308,6 +334,13 @@ impl Default for Settings {
             pal_light: 0.46,
             pal_drift: 0.25,
             pal_spread: 0.33,
+            bpm: 90.0,
+            drums: Vec::new(),
+            drum_hall_mix: hall.mix,
+            drum_hall_size: hall.size,
+            drum_hall_decay: hall.decay,
+            drum_hall_damp: hall.damp,
+            drum_hall_predelay: hall.predelay,
         }
     }
 }

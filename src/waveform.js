@@ -131,7 +131,8 @@ function easeVisual(dt) {
   if (distorting) lastDist = L.distMode;
   filtOn = lerp(filtOn, filtering ? 1 : 0, k);
   distOn = lerp(distOn, distorting ? L.distMix : 0, k);
-  Venv = lerp(Venv, Math.max(meter.env, S.playing ? 0.12 : 0), 1 - Math.exp(-dt / 0.12));
+  // A drum stroke swells the line, even in silence.
+  Venv = lerp(Venv, Math.max(meter.env, S.playing ? 0.12 : 0, Math.min(1, (meter.drum || 0) * 1.4)), 1 - Math.exp(-dt / 0.12));
   Vbreath = lerp(Vbreath, meter.breath, 1 - Math.exp(-dt / 0.08));
 }
 

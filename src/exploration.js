@@ -2,7 +2,10 @@
 "use strict";
 
 // Never touched by exploration: transport, timing and the look.
-const KEEP = ["playing", "volume", "theme", "fade", "sleep", "eqRange", "exploreOff"];
+const KEEP = [
+  "playing", "volume", "theme", "fade", "sleep", "eqRange", "exploreOff",
+  "bpm", "drums", "drumHallMix", "drumHallSize", "drumHallDecay", "drumHallDamp", "drumHallPredelay",
+];
 
 // What Explore and Vary may change. A group the listener switches off is left as it is.
 const EXPLORE_GROUPS = [

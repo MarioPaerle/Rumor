@@ -15,7 +15,7 @@
         "backgroundThrottling": "disabled",
         "width": 1180,
         "height": 760,
-        "minWidth": 980,
+        "minWidth": 1100,
         "minHeight": 560,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,

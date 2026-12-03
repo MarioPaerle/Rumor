@@ -473,6 +473,12 @@ function boundSlider(obj, spec, after) {
   row.sync();
   return row.el;
 }
+/** Choices whose values are numbers (the engine reads them as numbers, not text). */
+function numberChoices(obj, key, label, options, after) {
+  const row = choiceRow(label, options, () => String(obj[key] ?? 0), (v) => { obj[key] = Number(v); sendSettings(); after?.(); });
+  row.sync();
+  return row.el;
+}
 function boundChoices(obj, key, label, options) {
   const row = choiceRow(label, options, () => obj[key], (v) => { obj[key] = v; sendSettings(); });
   row.sync();
@@ -770,7 +776,7 @@ document.addEventListener("click", () => { $("#exploreMenu").hidden = true; });
 // ------------------------------------------------------------------ side panels
 
 // At most one panel is open at a time.
-const panels = { settings: $("#settings"), mods: $("#modPanel"), res: $("#resPanel") };
+const panels = { settings: $("#settings"), mods: $("#modPanel"), res: $("#resPanel"), drums: $("#drumPanel") };
 const isOpen = (name) => panels[name].classList.contains("open");
 
 function showPanel(name) {
@@ -789,6 +795,7 @@ function openSettings(atPresets = false) {
 $("#openSettings").addEventListener("click", () => togglePanel("settings"));
 $("#openMods").addEventListener("click", () => togglePanel("mods"));
 $("#openRes").addEventListener("click", () => togglePanel("res"));
+$("#openDrums").addEventListener("click", () => togglePanel("drums"));
 document.querySelectorAll("aside .close").forEach((b) => b.addEventListener("click", () => showPanel(null)));
 
 // ------------------------------------------------------------------ modulators
@@ -829,6 +836,12 @@ function targetOptions(selected, self) {
   const order = [["Sound", groups.Sound], ["Equaliser", [...bands, ...groups.Equaliser]], ["Filter", groups.Filter], ["Distortion", groups.Distortion], ["Space", groups.Space], ["Picture", groups.Picture], ["Palette", groups.Palette]];
   if (S.resonators.length) {
     order.splice(2, 0, ["Resonances", S.resonators.flatMap((r, j) => RES_SLIDERS.map(({ k, label }) => [`res${r.id}.${k}`, `R${j + 1} · ${label}`]))]);
+  }
+  if (S.drums?.length) {
+    order.push(["Drums", [
+      ...S.drums.flatMap((d, j) => DRUM_TARGETS.map(({ k, label }) => [`drum${d.id}.${k}`, `D${j + 1} · ${label}`])),
+      ...HALL_SLIDERS.map(({ k, label }) => [k, `Hall · ${label}`]),
+    ]]);
   }
   const others = S.mods.map((m, j) => [m, j]).filter(([m]) => m !== self);
   if (others.length) {
@@ -875,8 +888,10 @@ function renderMods() {
 
     if (STEPPED.has(m.shape)) el.appendChild(boundChoices(m, "dist", "Distribution", [["uniform", "Uniform"], ["center", "Centred"], ["edges", "Edges"]]));
     el.appendChild(boundChoices(m, "polarity", "Direction", [["both", "Both"], ["up", "Above"], ["down", "Below"]]));
+    el.appendChild(numberChoices(m, "sync", "Tempo", SYNC_CHOICES, renderMods));
     for (const spec of MOD_SLIDERS) {
       if (spec.when && !spec.when(m.shape)) continue;
+      if (spec.k === "rate" && m.sync > 0) continue;
       el.appendChild(boundSlider(m, spec, spec.k === "depth" ? refreshModFlags : undefined));
     }
     if (RANDOM.has(m.shape)) {
@@ -973,6 +988,124 @@ function renderResonators() {
   });
 }
 
+// ------------------------------------------------------------------ tempo and drums
+
+const SYNC_CHOICES = [["0", "Free"], ["0.25", "1/16"], ["0.5", "1/8"], ["1", "1/4"], ["2", "1/2"], ["4", "1 bar"], ["8", "2 bars"], ["16", "4 bars"]];
+const EVERY_CHOICES = [["0", "By hand"], ["0.5", "½ beat"], ["1", "1 beat"], ["2", "2 beats"], ["4", "1 bar"], ["8", "2 bars"]];
+const MAX_DRUMS = 4;
+// Mirrors the engine's defaults (drum.rs): deep, long and in a big hall.
+const DRUM_DEFAULTS = {
+  on: true, pitch: 40, bend: 0.2, bendTime: 0.05, decay: 3.6, tone: 0.3, damping: 0.35, hardness: 0.4, strike: 0.5,
+  slap: 0.45, body: 0.5, bass: 0.5, drive: 0.45, level: 0.8, pan: 0, ensemble: 6, loose: 0.35, spread: 0.75, send: 0.75, every: 0,
+};
+const PITCH_MIN = 20, PITCH_MAX = 160;
+const secs = (v) => (v < 1 ? `${Math.round(v * 1000)} ms` : `${v.toFixed(1)} s`);
+const DRUM_SLIDERS = [
+  { k: "tone", label: "Tone", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.2 ? "thud" : v > 0.8 ? "note" : pct(v)) },
+  { k: "decay", label: "Decay", min: 0.2, max: 12, log: true, fmt: secs },
+  { k: "bass", label: "Bass", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.005 ? "flat" : `+${(v * 15).toFixed(1)} dB`) },
+  { k: "bend", label: "Pitch drop", min: 0, max: 1, step: 0.001, fmt: orOff("none") },
+  { k: "bendTime", label: "Drop time", min: 0.005, max: 1, log: true, fmt: secs },
+  { k: "hardness", label: "Mallet", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.25 ? "soft felt" : v > 0.75 ? "hard stick" : pct(v)) },
+  { k: "strike", label: "Strike", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.15 ? "centre" : v > 0.85 ? "rim" : pct(v)) },
+  { k: "damping", label: "Damping", min: 0, max: 1, step: 0.001, fmt: pct },
+  { k: "slap", label: "Slap", min: 0, max: 1, step: 0.001, fmt: orOff("none") },
+  { k: "body", label: "Body", min: 0, max: 1, step: 0.001, fmt: orOff("none") },
+  { k: "drive", label: "Drive", min: 0, max: 1, step: 0.001, fmt: orOff("clean") },
+  { k: "ensemble", label: "Players", min: 1, max: 8, step: 1, fmt: (v) => `${Math.round(v)}` },
+  { k: "loose", label: "Looseness", min: 0, max: 1, step: 0.001, fmt: orOff("tight") },
+  { k: "spread", label: "Spread", min: 0, max: 1, step: 0.001, fmt: orOff("centre") },
+  { k: "pan", label: "Pan", min: -1, max: 1, step: 0.001, fmt: panName },
+  { k: "send", label: "Hall", min: 0, max: 1, step: 0.001, fmt: orOff("dry") },
+  { k: "level", label: "Level", min: 0, max: 1, step: 0.001, fmt: orOff("off") },
+];
+const DRUM_TARGETS = [{ k: "pitch", label: "Pitch" }, ...DRUM_SLIDERS];
+const HALL_SLIDERS = [
+  { k: "drumHallMix", label: "Mix", min: 0, max: 1, step: 0.001, fmt: orOff("off") },
+  { k: "drumHallSize", label: "Size", min: 0, max: 1, step: 0.001, fmt: pct },
+  { k: "drumHallDecay", label: "Decay", min: 0.3, max: 15, log: true, fmt: secs },
+  { k: "drumHallDamp", label: "Damping", min: 0, max: 1, step: 0.001, fmt: pct },
+  { k: "drumHallPredelay", label: "Pre-delay", min: 0, max: 190, step: 1, fmt: (v) => `${Math.round(v)} ms` },
+];
+const TEMPO = { k: "bpm", label: "Tempo", min: 40, max: 200, step: 1, fmt: (v) => `${Math.round(v)} BPM` };
+
+function panName(v) {
+  if (Math.abs(v) < 0.02) return "centre";
+  return `${Math.round(Math.abs(v) * 100)} ${v < 0 ? "L" : "R"}`;
+}
+
+function strike(d) { bridge.invoke("hit_drum", { id: d.id }); }
+function strikeAll() { (S.drums || []).filter((d) => d.on).forEach(strike); }
+$("#hitAll").addEventListener("click", strikeAll);
+
+function addDrum() {
+  S.drums ||= [];
+  if (S.drums.length >= MAX_DRUMS) {
+    $("#drumNote").textContent = `At most ${MAX_DRUMS} drums.`;
+    return;
+  }
+  const id = S.drums.reduce((a, d) => Math.max(a, d.id), 0) + 1;
+  // Each new drum sits a little higher and to the side, so a group fills the stage.
+  const n = S.drums.length;
+  S.drums.push({ ...DRUM_DEFAULTS, id, pitch: DRUM_DEFAULTS.pitch * [1, 1.5, 1.25, 2][n], pan: [0, -0.45, 0.45, 0][n] });
+  sendSettings();
+  renderDrums();
+  renderMods(); // their target lists name the drums
+}
+$("#addDrum").addEventListener("click", addDrum);
+
+/** The tempo and hall rows: plain settings of S. */
+function buildDrumSettings() {
+  const tempo = sliderRow(TEMPO, () => S.bpm, (v) => { S.bpm = v; sendSettings(); });
+  $("#tempoRow").appendChild(tempo.el);
+  const rows = [tempo, ...HALL_SLIDERS.map((spec) => {
+    const row = sliderRow(spec, () => S[spec.k], (v) => { S[spec.k] = v; sendSettings(); });
+    $("#hallRows").appendChild(row.el);
+    return row;
+  })];
+  return () => rows.forEach((r) => r.sync());
+}
+const syncDrumSettings = buildDrumSettings();
+
+function renderDrums() {
+  syncDrumSettings();
+  const list = $("#drumList");
+  const drums = S.drums || [];
+  list.innerHTML = drums.length ? "" : `<p class="note">No drums yet.</p>`;
+  drums.forEach((d, j) => {
+    for (const [k, v] of Object.entries(DRUM_DEFAULTS)) d[k] ??= v;
+    const el = card(`D${j + 1}`, d.on, `<button class="link strike">Strike</button><span class="res-note"></span>`, {
+      toggle: () => { d.on = !d.on; sendSettings(); renderDrums(); },
+      remove: () => { S.drums.splice(S.drums.indexOf(d), 1); sendSettings(); renderDrums(); renderMods(); },
+    });
+    el.classList.add("drum-card");
+    el.querySelector(".strike").addEventListener("click", () => strike(d));
+
+    const pitchWrap = document.createElement("div");
+    pitchWrap.className = "drum-pitch";
+    pitchWrap.innerHTML = `<div class="knob"></div><div class="caption"></div>`;
+    const caption = pitchWrap.querySelector(".caption");
+    const toT = (hz) => Math.log(hz / PITCH_MIN) / Math.log(PITCH_MAX / PITCH_MIN);
+    const fromT = (t) => PITCH_MIN * Math.pow(PITCH_MAX / PITCH_MIN, t);
+    const show = () => {
+      renderPitch(toT(d.pitch), toT(d.pitch), false);
+      caption.textContent = `${Math.round(d.pitch)} Hz · ${noteName(d.pitch)}`;
+    };
+    const renderPitch = makeKnob(pitchWrap.querySelector(".knob"), {
+      ends: ["low", "high"],
+      get: () => toT(d.pitch),
+      set: (t) => { d.pitch = fromT(t); show(); sendSettings(); },
+      reset: () => { d.pitch = DRUM_DEFAULTS.pitch; show(); sendSettings(); },
+    });
+    show();
+    el.appendChild(pitchWrap);
+
+    el.appendChild(numberChoices(d, "every", "Plays", EVERY_CHOICES));
+    for (const spec of DRUM_SLIDERS) el.appendChild(boundSlider(d, spec));
+    list.appendChild(el);
+  });
+}
+
 // ------------------------------------------------------------------ displayed values
 
 /** Snap displayed values to the set ones for every key no modulator moves. */
@@ -1005,6 +1138,7 @@ function refreshAll(skipLists = false) {
     renderPresetList();
     renderMods();
     renderResonators();
+    renderDrums();
   }
   flagModulatedRows();
 }
@@ -1039,6 +1173,8 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "Escape") showPanel(null);
   else if (e.key === "m" && plain) togglePanel("mods");
   else if (e.key === "n" && plain) togglePanel("res");
+  else if (e.key === "d" && plain) togglePanel("drums");
+  else if (e.key === "h" && plain) strikeAll();
   else if (e.key === "r" && plain) explore();
   else if (e.key === "v" && plain) vary();
   else if (e.key === "t" && plain) cycleTheme();

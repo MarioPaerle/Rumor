@@ -34,6 +34,7 @@
       <span class="sep"></span>
       <button class="theme-btn" id="themeBtn" title="Theme (T)" aria-label="Change theme"><span></span></button>
       <span class="sep"></span>
+      <button class="link" id="openDrums">Drums</button>
       <button class="link" id="openRes">Resonances</button>
       <button class="link" id="openMods">Modulation</button>
       <button class="link" id="openSettings">Settings</button>
@@ -96,6 +97,7 @@
       <div class="footer-note">
         <kbd>space</kbd> play · <kbd>←</kbd> <kbd>→</kbd> preset · <kbd>↑</kbd> <kbd>↓</kbd> volume · <kbd>T</kbd> theme<br>
         <kbd>R</kbd> explore · <kbd>V</kbd> vary · <kbd>⌘Z</kbd> back · <kbd>N</kbd> resonances · <kbd>M</kbd> modulation<br>
+        <kbd>D</kbd> drums · <kbd>H</kbd> strike every drum<br>
         the Mac's media keys control play and preset skip<br>
         knobs: drag vertically, <kbd>shift</kbd> for fine adjustment<br>
         double-click a control to reset it
@@ -114,6 +116,26 @@
         <div id="resList"></div>
         <div class="actions"><button class="link" id="addRes">+ Resonance</button></div>
         <p class="note" id="resNote"></p>
+      </div>
+    </div>
+  </aside>
+
+  <aside class="settings wide" id="drumPanel" aria-hidden="true">
+    <div class="settings-head">
+      <span>Drums</span>
+      <button class="link close">Close</button>
+    </div>
+    <div class="settings-body">
+      <div class="sect">
+        <p class="note intro">Big drums, simulated rather than sampled: a struck skin, a few players, a large hall. Strike them by hand or let them keep time.</p>
+        <div id="tempoRow"></div>
+        <div id="drumList"></div>
+        <div class="actions"><button class="link" id="addDrum">+ Drum</button><button class="link" id="hitAll">Strike all (H)</button></div>
+        <p class="note" id="drumNote"></p>
+      </div>
+      <div class="sect">
+        <h3>Hall</h3>
+        <div id="hallRows"></div>
       </div>
     </div>
   </aside>

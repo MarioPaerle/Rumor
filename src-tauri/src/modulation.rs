@@ -1,6 +1,7 @@
 //! LFOs and random LFOs that move the controls, evaluated on the audio thread
 //! so they keep running while the window is hidden.
 
+use crate::drum::Drum;
 use crate::dsp::Rng;
 use crate::settings::{Modulator, Resonator, Settings, Shape};
 use std::borrow::Cow;
@@ -82,6 +83,11 @@ fn setting<'a>(s: &'a mut Settings, key: &str) -> Option<(&'a mut f32, Range)> {
         "vWeight" => (&mut s.v_weight, UNIT),
         "vHeight" => (&mut s.v_height, UNIT),
         "vTwist" => (&mut s.v_twist, UNIT),
+        "drumHallMix" => (&mut s.drum_hall_mix, UNIT),
+        "drumHallSize" => (&mut s.drum_hall_size, UNIT),
+        "drumHallDecay" => (&mut s.drum_hall_decay, log(0.3, 15.0)),
+        "drumHallDamp" => (&mut s.drum_hall_damp, UNIT),
+        "drumHallPredelay" => (&mut s.drum_hall_predelay, lin(0.0, 190.0)),
         _ => return None,
     })
 }
@@ -94,6 +100,31 @@ fn resonator_param<'a>(r: &'a mut Resonator, param: &str) -> Option<(&'a mut f32
         "feedback" => (&mut r.feedback, UNIT),
         "bright" => (&mut r.bright, UNIT),
         "detune" => (&mut r.detune, UNIT),
+        _ => return None,
+    })
+}
+
+/// A modulatable drum parameter and its travel.
+fn drum_param<'a>(d: &'a mut Drum, param: &str) -> Option<(&'a mut f32, Range)> {
+    Some(match param {
+        "pitch" => (&mut d.pitch, log(20.0, 160.0)),
+        "bend" => (&mut d.bend, UNIT),
+        "bendTime" => (&mut d.bend_time, log(0.005, 1.0)),
+        "decay" => (&mut d.decay, log(0.2, 12.0)),
+        "tone" => (&mut d.tone, UNIT),
+        "damping" => (&mut d.damping, UNIT),
+        "hardness" => (&mut d.hardness, UNIT),
+        "strike" => (&mut d.strike, UNIT),
+        "slap" => (&mut d.slap, UNIT),
+        "body" => (&mut d.body, UNIT),
+        "bass" => (&mut d.bass, UNIT),
+        "drive" => (&mut d.drive, UNIT),
+        "level" => (&mut d.level, UNIT),
+        "pan" => (&mut d.pan, lin(-1.0, 1.0)),
+        "ensemble" => (&mut d.ensemble, lin(1.0, 8.0)),
+        "loose" => (&mut d.loose, UNIT),
+        "spread" => (&mut d.spread, UNIT),
+        "send" => (&mut d.send, UNIT),
         _ => return None,
     })
 }
@@ -337,6 +368,8 @@ pub struct Mods {
     off: [Offsets; MAX_MODS],
     /// Current output of each modulator (channel 0), for the UI.
     pub values: [f32; MAX_MODS],
+    /// Position of the tempo clock, in beats: tempo-synced modulators lock to it.
+    pub beats: f64,
 }
 
 impl Mods {
@@ -346,6 +379,7 @@ impl Mods {
             rng: Rng::new(0xA076_1D64_78BD_642F),
             off: [[0.0; MOD_PARAMS.len()]; MAX_MODS],
             values: [0.0; MAX_MODS],
+            beats: 0.0,
         }
     }
 
@@ -382,14 +416,25 @@ impl Mods {
 
     /// Advance modulator `i` by `dt` seconds and return its output per channel
     /// (one channel, or one per band for the `eq` target).
-    fn evaluate(&mut self, i: usize, m: &Modulator, dt: f32) -> [f32; BANDS] {
-        let rate = m.rate.clamp(0.001, 20.0);
+    fn evaluate(&mut self, i: usize, m: &Modulator, dt: f32, bpm: f32) -> [f32; BANDS] {
+        let synced = m.sync > 0.0;
+        let rate = if synced {
+            bpm.clamp(20.0, 300.0) / 60.0 / m.sync
+        } else {
+            m.rate.clamp(0.001, 20.0)
+        };
         let all_eq = m.target == "eq";
         let channels = if all_eq { BANDS } else { 1 };
+        let beats = self.beats;
         let slot = self.slot(i, m.id, m.seed);
-        slot.phase += (rate * dt) as f64;
-        if slot.phase > 1.0e6 {
-            slot.phase -= 1.0e6;
+        if synced {
+            // Locked to the bar: the cycle starts on the beat.
+            slot.phase = (beats / m.sync as f64).rem_euclid(1.0e6);
+        } else {
+            slot.phase += (rate * dt) as f64;
+            if slot.phase > 1.0e6 {
+                slot.phase -= 1.0e6;
+            }
         }
         let mut out = [0.0f32; BANDS];
         for (c, o) in out.iter_mut().enumerate().take(channels) {
@@ -428,7 +473,7 @@ impl Mods {
                 offset_params(&mut m, &self.off[i]);
                 Cow::Owned(m)
             };
-            let out = self.evaluate(i, &m, dt);
+            let out = self.evaluate(i, &m, dt, s.bpm);
             self.values[i] = if m.on { out[0] } else { 0.0 };
             if !m.on || m.depth <= 0.0 {
                 continue;
@@ -455,6 +500,13 @@ impl Mods {
 /// Apply one modulator's output to the settings it targets.
 fn modulate_settings(s: &mut Settings, target: &str, depth: f32, out: &[f32; BANDS]) {
     let v = out[0];
+    if let Some((id, param)) = split_target(target, "drum") {
+        let d = s.drums.iter_mut().find(|d| d.id == id);
+        if let Some((f, range)) = d.and_then(|d| drum_param(d, param)) {
+            *f = range.shift(*f, depth * v);
+        }
+        return;
+    }
     if let Some((id, param)) = split_target(target, "res") {
         let r = s.resonators.iter_mut().find(|r| r.id == id);
         if let Some((f, range)) = r.and_then(|r| resonator_param(r, param)) {
@@ -511,6 +563,74 @@ mod tests {
             })
             .collect();
         (m, out)
+    }
+
+    #[test]
+    fn a_synced_lfo_follows_the_tempo_and_starts_on_the_beat() {
+        // One cycle per bar of 4 beats at 120 BPM: a 2 s period, at phase 0 on each downbeat.
+        let s = with_mods(vec![Modulator {
+            id: 1,
+            target: "pan".into(),
+            depth: 1.0,
+            rate: 7.0,
+            sync: 4.0,
+            ..Default::default()
+        }]);
+        let s = Settings { bpm: 120.0, ..s };
+        let mut m = Mods::new();
+        let mut at = |beats: f64| {
+            m.beats = beats;
+            let mut e = s.clone();
+            m.apply(&mut e, 0.01);
+            e.pan
+        };
+        assert!(at(0.0).abs() < 1e-3);
+        assert!(
+            (at(1.0) - 1.0).abs() < 1e-3,
+            "a quarter bar in is the sine's peak"
+        );
+        assert!(at(4.0).abs() < 1e-3 && at(8.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn drum_and_hall_targets_move() {
+        let s = Settings {
+            drums: vec![Drum {
+                id: 3,
+                ..Drum::default()
+            }],
+            mods: vec![
+                Modulator {
+                    id: 1,
+                    target: "drum3.pitch".into(),
+                    depth: 1.0,
+                    phase: 0.25,
+                    rate: 0.001,
+                    ..Default::default()
+                },
+                Modulator {
+                    id: 2,
+                    target: "drumHallMix".into(),
+                    depth: 1.0,
+                    phase: 0.75,
+                    rate: 0.001,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut e = s.clone();
+        Mods::new().apply(&mut e, 0.01);
+        assert!(
+            e.drums[0].pitch > s.drums[0].pitch * 1.5,
+            "pitch {}",
+            e.drums[0].pitch
+        );
+        assert!(
+            e.drum_hall_mix < s.drum_hall_mix,
+            "hall {}",
+            e.drum_hall_mix
+        );
     }
 
     #[test]

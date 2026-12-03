@@ -28,6 +28,8 @@ The window is just a white page with the sound drawn across it. Every knob chang
 - **Resonances**: up to four tuned resonators at once, each with its own chord and scale. This is where the drones come from.
 - **A resonant filter** and **four kinds of distortion** (soft, hard, fold, bitcrush).
 - **Reverb**, a slow "breath" swell, fades and a sleep timer.
+- **Drums**: big ensemble drums, simulated rather than sampled. A struck skin, a few players who never quite agree, a cathedral-sized hall. Strike them by hand or let them keep time; every setting, pitch included, can be moved by an LFO.
+- **Tempo**: LFOs can lock to the beat, from a sixteenth to four bars.
 - **Modulation**: regular LFOs, random ones (with control over *how* random: distribution, step size, irregular timing, loops that slowly mutate) and Perlin noise. LFOs can move other LFOs.
 - **Explore** rolls a new sound for you; **Vary** nudges the one you have; **Back** takes you back. **Explore filters** tell them what to leave alone: keep your resonances, no pitch moves, nothing fast…
 - Presets you can save, copy and paste.
@@ -43,7 +45,7 @@ Rumor isn't signed with an Apple developer certificate, so the first time macOS 
 
 ## Keys
 
-`space` play · `←` `→` presets · `↑` `↓` volume · `R` explore · `V` vary · `⌘Z` back · `N` resonances · `M` modulation · `T` theme
+`space` play · `←` `→` presets · `↑` `↓` volume · `R` explore · `V` vary · `⌘Z` back · `N` resonances · `M` modulation · `D` drums · `H` strike · `T` theme
 
 ## Building it
 

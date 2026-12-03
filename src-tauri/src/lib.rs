@@ -1,4 +1,5 @@
 mod audio;
+mod drum;
 mod dsp;
 mod modulation;
 mod settings;
@@ -48,6 +49,7 @@ struct MeterOut {
     level: f32,
     breath: f32,
     env: f32,
+    drum: f32,
     mods: Vec<f32>,
     live: Option<Settings>,
 }
@@ -200,9 +202,15 @@ fn get_meter(app: State<App>) -> MeterOut {
         level,
         breath,
         env,
+        drum: app.meter.drum(),
         mods: app.meter.mods(),
         live: app.meter.live(),
     }
+}
+
+#[tauri::command]
+fn hit_drum(app: State<App>, id: u32) {
+    app.settings.hit(id);
 }
 
 #[tauri::command]
@@ -407,6 +415,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            hit_drum,
             get_state,
             set_settings,
             get_meter,
