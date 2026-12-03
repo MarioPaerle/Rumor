@@ -124,11 +124,15 @@ function markSoundEdited() {
   renderPresetList();
 }
 
-/** Send S to the engine, at most once per frame. `custom` marks the sound as edited. */
+/** Send S to the engine, at most once per frame (frames pause while hidden). `custom` marks the sound as edited. */
 function sendSettings(custom = true) {
   if (custom) {
     stopDrift();
     markSoundEdited();
+  }
+  if (document.hidden) {
+    bridge.invoke("set_settings", { settings: S });
+    return;
   }
   if (sendQueued) return;
   sendQueued = true;
@@ -981,7 +985,7 @@ function syncDisplay(all = false) {
 /** Per frame: ease the displayed values toward the modulated ones. Returns false when nothing moves. */
 function easeDisplay(dt) {
   const L = meter.live;
-  if (!L) return false;
+  if (!L || !S.mods.some((m) => m.on && m.depth > 0)) return false;
   const k = 1 - Math.exp(-dt / 0.07);
   for (const key of Object.keys(TARGETS)) if (isModulated(key)) D[key] = lerp(D[key], L[key], k);
   for (let i = 0; i < 10; i++) if (isModulated(`eq${i}`)) D.eq[i] = lerp(D.eq[i], L.eq[i], k);
@@ -1044,15 +1048,56 @@ document.addEventListener("keydown", (e) => {
 
 // ------------------------------------------------------------------ frame loop & boot
 
+// Nothing is drawn or polled while the window is hidden; Drift keeps its own timer.
 let lastFrame = performance.now();
+let frameId = 0;
+let frameTimer = 0;
+let lastInput = 0;
+// Silent and untouched, the resting thread barely moves: ten frames a second is plenty.
+const IDLE_MS = 100;
+const idle = (now) => !S.playing && Venv < 0.001 && !drift && !isOpen("mods") && now - lastInput > 1500;
+for (const ev of ["pointerdown", "pointermove", "keydown", "wheel"]) {
+  window.addEventListener(ev, () => {
+    lastInput = performance.now();
+    if (frameTimer) { stopFrames(); startFrames(); }
+  }, { passive: true });
+}
+let lastMeter = 0, meterBusy = false;
+
+async function pollMeter() {
+  meterBusy = true;
+  try { meter = await bridge.invoke("get_meter"); } catch {}
+  meterBusy = false;
+}
+
 function frame(now) {
-  requestAnimationFrame(frame);
+  frameId = 0;
+  frameTimer = 0;
+  if (idle(now)) frameTimer = setTimeout(() => frame(performance.now()), IDLE_MS);
+  else frameId = requestAnimationFrame(frame);
+  if (!meterBusy && now - lastMeter >= 40) {
+    lastMeter = now;
+    pollMeter();
+  }
   const dt = Math.min(0.05, (now - lastFrame) / 1000);
   lastFrame = now;
   if (easeDisplay(dt)) { renderKnobs(); renderEq(); renderLiveRows(); }
   if (isOpen("settings")) renderSwatch();
   if (isOpen("mods")) drawScopes();
   drawWave(dt);
+}
+
+function startFrames() {
+  if (frameId || frameTimer || document.hidden) return;
+  lastFrame = performance.now();
+  frameId = requestAnimationFrame(frame);
+}
+
+function stopFrames() {
+  cancelAnimationFrame(frameId);
+  clearTimeout(frameTimer);
+  frameId = 0;
+  frameTimer = 0;
 }
 
 (async function boot() {
@@ -1063,10 +1108,9 @@ function frame(now) {
   bridge.listen("state", applySnapshot);
   bridge.listen("transport", setPlaying);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && drift) refreshDriftDisplay(true);
+    if (document.hidden) { stopFrames(); return; }
+    if (drift) refreshDriftDisplay(true);
+    startFrames();
   });
-  setInterval(async () => {
-    try { meter = await bridge.invoke("get_meter"); } catch {}
-  }, 40);
-  requestAnimationFrame(frame);
+  startFrames();
 })();

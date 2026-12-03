@@ -3,6 +3,7 @@
 
 use crate::dsp::Rng;
 use crate::settings::{Modulator, Resonator, Settings, Shape};
+use std::borrow::Cow;
 use std::f32::consts::PI;
 
 pub const MAX_MODS: usize = 8;
@@ -117,9 +118,6 @@ fn mod_target(target: &str) -> Option<(u32, usize)> {
 
 /// Move a modulator's own parameters by the offsets other modulators put on it.
 fn offset_params(m: &mut Modulator, o: &Offsets) {
-    if o.iter().all(|v| *v == 0.0) {
-        return;
-    }
     // Rate moves in ratio: full depth spans a factor of √800 each way.
     m.rate = (m.rate.max(0.001).ln() + o[0] * 800f32.ln() * 0.5)
         .exp()
@@ -418,12 +416,18 @@ impl Mods {
 
     /// Advance every modulator by `dt` seconds and apply them to `s` in place.
     pub fn apply(&mut self, s: &mut Settings, dt: f32) {
-        let n = s.mods.len().min(MAX_MODS);
+        let mods = std::mem::take(&mut s.mods);
+        let n = mods.len().min(MAX_MODS);
         self.values[n..].fill(0.0);
         let mut next_off = [[0.0f32; MOD_PARAMS.len()]; MAX_MODS];
         for i in 0..n {
-            let mut m = s.mods[i].clone();
-            offset_params(&mut m, &self.off[i]);
+            let m = if self.off[i].iter().all(|v| *v == 0.0) {
+                Cow::Borrowed(&mods[i])
+            } else {
+                let mut m = mods[i].clone();
+                offset_params(&mut m, &self.off[i]);
+                Cow::Owned(m)
+            };
             let out = self.evaluate(i, &m, dt);
             self.values[i] = if m.on { out[0] } else { 0.0 };
             if !m.on || m.depth <= 0.0 {
@@ -431,7 +435,7 @@ impl Mods {
             }
             let depth = m.depth.clamp(0.0, 1.0);
             if let Some((id, param)) = mod_target(&m.target) {
-                let target = s.mods[..n]
+                let target = mods[..n]
                     .iter()
                     .position(|x| x.id == id)
                     .filter(|j| *j != i);
@@ -444,6 +448,7 @@ impl Mods {
             }
         }
         self.off = next_off;
+        s.mods = mods;
     }
 }
 

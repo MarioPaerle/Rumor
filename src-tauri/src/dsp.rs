@@ -191,6 +191,18 @@ pub struct Biquad {
 }
 
 impl Biquad {
+    /// Identity coefficients and an empty state: processing would return the input unchanged.
+    pub fn is_bypass(&self) -> bool {
+        let c = &self.c;
+        c.b0 == 1.0
+            && c.b1 == 0.0
+            && c.b2 == 0.0
+            && c.a1 == 0.0
+            && c.a2 == 0.0
+            && self.z1 == 0.0
+            && self.z2 == 0.0
+    }
+
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         // Transposed direct form II.
@@ -309,9 +321,15 @@ impl Reverb {
         let len = self.pre.len();
         let d = ((predelay_ms * 0.001 * self.sr) as usize).min(len - 1);
         self.pre[self.pre_idx] = (l + r) * 0.5;
-        let read = (self.pre_idx + len - d) % len;
+        let mut read = self.pre_idx + len - d;
+        if read >= len {
+            read -= len;
+        }
         let input = self.pre[read] * 0.03; // Freeverb fixed gain
-        self.pre_idx = (self.pre_idx + 1) % len;
+        self.pre_idx += 1;
+        if self.pre_idx == len {
+            self.pre_idx = 0;
+        }
 
         let feedback = 0.7 + size * 0.28;
         let damp = damp * 0.4;
@@ -371,38 +389,71 @@ impl Agc {
 
 /// A tuned feedback comb (Karplus-style, with a damping lowpass in the loop).
 pub struct CombVoice {
+    /// The ring starts `start` samples into the allocation.
     buf: Vec<f32>,
+    start: usize,
     w: usize,
     lp: f32,
     delay: f32,
+    /// Delay the voice glides toward, in samples, and the glide per sample.
+    target: f32,
+    glide: f32,
+    /// False once the glide has settled: the delay can no longer move.
+    gliding: bool,
 }
 
 impl CombVoice {
-    pub fn new(sr: f32) -> Self {
+    /// Voices write in lockstep; giving each a different `stagger` keeps their
+    /// write positions out of the same cache sets.
+    pub fn new(sr: f32, stagger: usize) -> Self {
         CombVoice {
-            buf: vec![0.0; (sr / 12.0) as usize + 8],
+            buf: vec![0.0; (sr / 12.0) as usize + 8 + stagger],
+            start: stagger,
             w: 0,
             lp: 0.0,
             delay: sr / 110.0,
+            target: sr / 110.0,
+            glide: 0.0,
+            gliding: true,
         }
     }
+
+    /// Set the delay to glide toward, for the coming block.
+    pub fn retarget(&mut self, target: f32, glide: f32) {
+        let len = self.buf.len() - self.start;
+        self.target = target.clamp(2.0, (len - 4) as f32);
+        self.glide = glide;
+        self.gliding = self.delay + (self.target - self.delay) * glide != self.delay;
+    }
+
     pub fn clear(&mut self) {
         self.buf.iter_mut().for_each(|v| *v = 0.0);
         self.lp = 0.0;
     }
+
     #[inline]
-    pub fn process(&mut self, x: f32, target_delay: f32, glide: f32, g: f32, bright: f32) -> f32 {
-        let len = self.buf.len();
-        self.delay += (target_delay.clamp(2.0, (len - 4) as f32) - self.delay) * glide;
+    pub fn process(&mut self, x: f32, g: f32, bright: f32) -> f32 {
+        let ring = &mut self.buf[self.start..];
+        let len = ring.len();
+        if self.gliding {
+            self.delay += (self.target - self.delay) * self.glide;
+        }
         let rp = self.w as f32 + len as f32 - self.delay;
         let i = rp.floor();
         let fr = rp - i;
-        let i0 = (i as usize) % len;
-        let i1 = (i0 + 1) % len;
-        let out = self.buf[i0] * (1.0 - fr) + self.buf[i1] * fr;
+        // rp < 2·len, so one subtraction wraps it.
+        let mut i0 = i as usize;
+        if i0 >= len {
+            i0 -= len;
+        }
+        let i1 = if i0 + 1 == len { 0 } else { i0 + 1 };
+        let out = ring[i0] * (1.0 - fr) + ring[i1] * fr;
         self.lp += (out - self.lp) * bright;
-        self.buf[self.w] = x + self.lp * g;
-        self.w = (self.w + 1) % len;
+        ring[self.w] = x + self.lp * g;
+        self.w += 1;
+        if self.w == len {
+            self.w = 0;
+        }
         out
     }
 }

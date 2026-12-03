@@ -3,7 +3,7 @@ mod dsp;
 mod modulation;
 mod settings;
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use settings::{builtin_presets, Preset, Settings};
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
@@ -14,7 +14,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 struct App {
-    settings: Arc<RwLock<Settings>>,
+    settings: Arc<audio::Shared>,
     meter: Arc<audio::Meter>,
     presets: Mutex<Vec<Preset>>,
     current: Mutex<Option<String>>,
@@ -82,8 +82,7 @@ impl App {
     fn apply_preset(&self, name: &str) {
         let found = self.presets.lock().iter().find(|p| p.name == name).cloned();
         let Some(p) = found else { return };
-        {
-            let mut s = self.settings.write();
+        self.settings.edit(|s| {
             let (playing, volume, theme) = (s.playing, s.volume, std::mem::take(&mut s.theme));
             let explore_off = std::mem::take(&mut s.explore_off);
             let pal = (
@@ -107,7 +106,7 @@ impl App {
                 s.pal_drift,
                 s.pal_spread,
             ) = pal;
-        }
+        });
         *self.current.lock() = Some(p.name);
         self.dirty.store(true, Ordering::Relaxed);
     }
@@ -182,12 +181,11 @@ fn get_state(app: State<App>) -> Snapshot {
 
 #[tauri::command]
 fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) {
-    let changed_transport = {
-        let mut s = app.settings.write();
+    let changed_transport = app.settings.edit(|s| {
         let changed = s.playing != settings.playing || (s.color < 0.5) != (settings.color < 0.5);
         *s = settings;
         changed
-    };
+    });
     app.dirty.store(true, Ordering::Relaxed);
     if changed_transport {
         now_playing(&handle);
@@ -196,6 +194,7 @@ fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) {
 
 #[tauri::command]
 fn get_meter(app: State<App>) -> MeterOut {
+    app.settings.catch_up();
     let (level, breath, env) = app.meter.read();
     MeterOut {
         level,
@@ -303,12 +302,11 @@ fn on_media(app: &AppHandle, ev: MediaControlEvent) {
     let st = app.state::<App>();
     let preset_changed = matches!(ev, MediaControlEvent::Next | MediaControlEvent::Previous);
     match ev {
-        MediaControlEvent::Play => st.settings.write().playing = true,
-        MediaControlEvent::Pause | MediaControlEvent::Stop => st.settings.write().playing = false,
-        MediaControlEvent::Toggle => {
-            let mut s = st.settings.write();
-            s.playing = !s.playing;
+        MediaControlEvent::Play => st.settings.edit(|s| s.playing = true),
+        MediaControlEvent::Pause | MediaControlEvent::Stop => {
+            st.settings.edit(|s| s.playing = false)
         }
+        MediaControlEvent::Toggle => st.settings.edit(|s| s.playing = !s.playing),
         MediaControlEvent::Next => st.step_preset(1),
         MediaControlEvent::Previous => st.step_preset(-1),
         _ => return,
@@ -361,7 +359,7 @@ pub fn run() {
                     let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 255)));
                 }
             }
-            let shared = Arc::new(RwLock::new(settings));
+            let shared = Arc::new(audio::Shared::new(settings));
             let meter = Arc::new(audio::Meter::default());
             audio::start(shared.clone(), meter.clone());
 

@@ -7,10 +7,68 @@ use crate::dsp::{
 use crate::modulation::{Mods, MAX_MODS};
 use crate::settings::{DistMode, FilterMode, Settings};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::Thread;
+use std::time::Instant;
+
+/// Frames rendered per control block: modulators, glides and coefficients step at this rate.
+const BLOCK: usize = 512;
+/// Frames asked of the device per callback: fewer wake-ups, same control rate.
+const DEVICE_BUFFER: u32 = 1024;
+
+/// The settings shared by the UI and the engine, with a version the engine polls cheaply.
+pub struct Shared {
+    settings: RwLock<Settings>,
+    version: AtomicU64,
+    /// The thread that starts and stops the stream.
+    waker: OnceLock<Thread>,
+    engine: OnceLock<Arc<Mutex<Engine>>>,
+    /// The stream is stopped: nothing renders until it starts again.
+    stopped: AtomicBool,
+}
+
+impl Shared {
+    pub fn new(settings: Settings) -> Self {
+        Shared {
+            settings: RwLock::new(settings),
+            version: AtomicU64::new(0),
+            waker: OnceLock::new(),
+            engine: OnceLock::new(),
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    /// While the stream is stopped, bring the modulators up to now so the picture keeps following them.
+    pub fn catch_up(&self) {
+        if !self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(e) = self.engine.get() {
+            e.lock().catch_up(self);
+        }
+    }
+
+    pub fn read(&self) -> RwLockReadGuard<'_, Settings> {
+        self.settings.read()
+    }
+
+    /// Change the settings and let the engine know.
+    pub fn edit<R>(&self, f: impl FnOnce(&mut Settings) -> R) -> R {
+        let r = f(&mut self.settings.write());
+        self.version.fetch_add(1, Ordering::Release);
+        self.wake();
+        r
+    }
+
+    fn wake(&self) {
+        if let Some(t) = self.waker.get() {
+            t.unpark();
+        }
+    }
+}
 
 /// Values the UI reads back to keep the picture in phase with the sound.
 #[derive(Default)]
@@ -21,6 +79,8 @@ pub struct Meter {
     mods: [AtomicU32; MAX_MODS],
     /// The settings as currently modulated (None when no modulator runs).
     live: Mutex<Option<Settings>>,
+    /// The engine is paused and faded out: the stream may stop.
+    idle: AtomicBool,
 }
 
 impl Meter {
@@ -50,6 +110,29 @@ struct Smoothed {
     k: f32,
 }
 
+/// Remembers the last result of an expensive function of one value.
+struct Memo<T> {
+    x: f32,
+    y: T,
+}
+
+impl<T: Copy + Default> Memo<T> {
+    fn new() -> Self {
+        Memo {
+            x: f32::NAN,
+            y: T::default(),
+        }
+    }
+    #[inline]
+    fn get(&mut self, x: f32, f: impl FnOnce(f32) -> T) -> T {
+        if x != self.x {
+            self.x = x;
+            self.y = f(x);
+        }
+        self.y
+    }
+}
+
 impl Smoothed {
     fn new(v: f32, k: f32) -> Self {
         Smoothed { v, k }
@@ -69,8 +152,6 @@ const VOICES: usize = 4;
 struct ResState {
     id: u32,
     combs: [[CombVoice; VOICES]; 2],
-    /// Target delay of each voice, in samples.
-    delay: [[f32; VOICES]; 2],
     /// Loop gain and damping-lowpass coefficient.
     mix: Smoothed,
     agc: Agc,
@@ -79,11 +160,13 @@ struct ResState {
 }
 
 impl ResState {
-    fn new(sr: f32) -> Self {
+    fn new(sr: f32, slot: usize) -> Self {
+        let stagger = |c: usize, v: usize| ((slot * 2 + c) * VOICES + v) * 17;
         ResState {
             id: u32::MAX,
-            combs: std::array::from_fn(|_| std::array::from_fn(|_| CombVoice::new(sr))),
-            delay: [[sr / 110.0; VOICES]; 2],
+            combs: std::array::from_fn(|c| {
+                std::array::from_fn(|v| CombVoice::new(sr, stagger(c, v)))
+            }),
             mix: Smoothed::new(0.0, smooth_coef(sr, 0.12)),
             agc: Agc::new(sr, 0.5),
             g: 0.99,
@@ -94,6 +177,10 @@ impl ResState {
 
 struct Engine {
     sr: f32,
+    /// Version of the shared settings copied into `base`.
+    seen: u64,
+    /// When the modulators last moved while the stream was stopped.
+    caught_up: Instant,
     base: Settings,
     p: Settings,
     mods: Mods,
@@ -117,6 +204,10 @@ struct Engine {
     breath_phase: f32,
     env: f32,
     level: f32,
+    env_gain: Memo<f32>,
+    width_comp: Memo<f32>,
+    pan_gains: Memo<(f32, f32)>,
+    reverb_dry: Memo<f32>,
     meter: Arc<Meter>,
     res: Vec<ResState>,
     /// Resonator mix targets for the current block.
@@ -137,10 +228,14 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(sr: f32, p: Settings, meter: Arc<Meter>) -> Self {
+    fn new(sr: f32, shared: &Shared, meter: Arc<Meter>) -> Self {
+        let seen = shared.version.load(Ordering::Acquire);
+        let p = shared.read().clone();
         let k = smooth_coef(sr, 0.04);
         let mut e = Engine {
             sr,
+            seen,
+            caught_up: Instant::now(),
             src_l: Source::new(0x9E37_79B9_7F4A_7C15),
             src_r: Source::new(0xD1B5_4A32_D192_ED03),
             eq_l: [Biquad::default(); 10],
@@ -161,8 +256,12 @@ impl Engine {
             breath_phase: 0.0,
             env: 0.0,
             level: 0.0,
+            env_gain: Memo::new(),
+            width_comp: Memo::new(),
+            pan_gains: Memo::new(),
+            reverb_dry: Memo::new(),
             meter,
-            res: (0..MAX_RES).map(|_| ResState::new(sr)).collect(),
+            res: (0..MAX_RES).map(|i| ResState::new(sr, i)).collect(),
             res_targets: [0.0; MAX_RES],
             svf: [Svf::default(); 2],
             filt_f: p.filter_freq,
@@ -187,6 +286,7 @@ impl Engine {
     /// Per-block coefficients for the resonator, filter and distortion.
     fn update_colour(&mut self, amount: f32) {
         let p = &self.p;
+        let glide = 1.0 - (-1.0 / (0.06 * self.sr)).exp();
         // Resonator voices: root snapped to the scale, chord, detune spread.
         for (i, st) in self.res.iter_mut().enumerate() {
             let Some(rp) = p.resonators.get(i) else {
@@ -205,14 +305,14 @@ impl Engine {
             let root = rp.scale.quantize(rp.root.clamp(20.0, 2000.0));
             let iv = rp.chord.intervals();
             let det = rp.detune.clamp(0.0, 1.0);
-            for (c, delays) in st.delay.iter_mut().enumerate() {
+            for (c, voices) in st.combs.iter_mut().enumerate() {
                 // The channels are detuned in opposite directions for width.
                 let side = if c == 0 { 4.0 } else { -4.0 };
-                for (v, delay) in delays.iter_mut().enumerate() {
+                for (v, voice) in voices.iter_mut().enumerate() {
                     let spread = (v as f32 - 1.5) / 1.5;
                     let cents = det * (18.0 * spread + side);
                     let f = root * 2f32.powf((iv[v] + cents / 100.0) / 12.0);
-                    *delay = self.sr / f.clamp(14.0, self.sr * 0.25);
+                    voice.retarget(self.sr / f.clamp(14.0, self.sr * 0.25), glide);
                 }
             }
             // Feedback maps to decay on a log scale: 0.9 .. 0.99975.
@@ -301,9 +401,11 @@ impl Engine {
     }
 
     /// Effective settings for this block: the base moved by the modulators.
-    fn modulate(&mut self, frames: usize) {
-        self.p.clone_from(&self.base);
-        let active = !self.p.mods.is_empty();
+    fn modulate(&mut self, frames: usize, changed: bool) {
+        let active = !self.base.mods.is_empty();
+        if active || changed {
+            self.p.clone_from(&self.base);
+        }
         if active {
             self.mods.apply(&mut self.p, frames as f32 / self.sr);
         }
@@ -322,7 +424,7 @@ impl Engine {
     /// Four tuned combs per channel turn the noise into a drone. Several
     /// resonators run in parallel, each level-matched; their mixes share the signal.
     #[inline]
-    fn resonate(&mut self, l: f32, r: f32, glide: f32) -> (f32, f32) {
+    fn resonate(&mut self, l: f32, r: f32) -> (f32, f32) {
         let (mut sum_l, mut sum_r, mut mix_sum) = (0.0f32, 0.0f32, 0.0f32);
         for (st, target) in self.res.iter_mut().zip(self.res_targets) {
             let mix = st.mix.next(target);
@@ -331,8 +433,8 @@ impl Engine {
             }
             let (mut wl, mut wr) = (0.0, 0.0);
             for v in 0..VOICES {
-                wl += st.combs[0][v].process(l, st.delay[0][v], glide, st.g, st.b);
-                wr += st.combs[1][v].process(r, st.delay[1][v], glide, st.g, st.b);
+                wl += st.combs[0][v].process(l, st.g, st.b);
+                wr += st.combs[1][v].process(r, st.g, st.b);
             }
             let g = st.agc.track(l * l + r * r, wl * wl + wr * wr).min(8.0);
             sum_l += wl * g * mix;
@@ -398,12 +500,37 @@ impl Engine {
         (l + (yl * g - l) * dm, r + (yr * g - r) * dm)
     }
 
-    fn render(&mut self, out: &mut [f32], channels: usize, shared: &RwLock<Settings>) {
-        if let Some(s) = shared.try_read() {
-            self.base.clone_from(&s);
+    /// Fill an interleaved buffer of any length, one control block at a time.
+    fn process(&mut self, out: &mut [f32], channels: usize, shared: &Shared) {
+        for block in out.chunks_mut(BLOCK * channels.max(1)) {
+            self.render(block, channels, shared);
         }
+    }
+
+    /// Pick up new settings and advance the modulators by `frames`.
+    fn sync(&mut self, shared: &Shared, frames: usize) {
+        let version = shared.version.load(Ordering::Acquire);
+        let mut changed = false;
+        if version != self.seen {
+            if let Some(s) = shared.settings.try_read() {
+                self.base.clone_from(&s);
+                self.seen = version;
+                changed = true;
+            }
+        }
+        self.modulate(frames, changed);
+    }
+
+    fn catch_up(&mut self, shared: &Shared) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.caught_up).as_secs_f32();
+        self.caught_up = now;
+        self.sync(shared, (elapsed * self.sr) as usize);
+    }
+
+    fn render(&mut self, out: &mut [f32], channels: usize, shared: &Shared) {
         let frames = out.len() / channels.max(1);
-        self.modulate(frames);
+        self.sync(shared, frames);
         // ~10 ms block → reach 1 - e^-1 of the new EQ in ~40 ms.
         let block_amt = 1.0 - (-(frames as f32) / (0.04 * self.sr)).exp();
         self.update_filters(block_amt);
@@ -414,7 +541,6 @@ impl Engine {
         for (t, rp) in self.res_targets.iter_mut().zip(&p.resonators) {
             *t = if rp.on { rp.mix.clamp(0.0, 1.0) } else { 0.0 };
         }
-        let res_glide = 1.0 - (-1.0 / (0.06 * self.sr)).exp();
         let filt_t = if p.filter_mode == FilterMode::Off {
             0.0
         } else {
@@ -441,14 +567,30 @@ impl Engine {
         let rev_width = p.reverb_width.clamp(0.0, 1.0);
         let predelay = p.reverb_predelay.clamp(0.0, 240.0);
 
-        // Fully silent and settled: skip the work.
+        // Fully silent and settled: skip the work, and offer to stop the stream.
         if self.env <= 0.0 && env_target == 0.0 {
             out.fill(0.0);
-            self.level *= 0.5;
-            Meter::set(&self.meter.level, self.level);
+            self.level = 0.0;
+            Meter::set(&self.meter.level, 0.0);
             Meter::set(&self.meter.env, 0.0);
+            if !self.meter.idle.swap(true, Ordering::Relaxed) {
+                shared.wake();
+            }
             return;
         }
+        self.meter.idle.store(false, Ordering::Relaxed);
+
+        // Bands that would pass the signal through untouched are skipped.
+        let mut eq_active = [0usize; 10];
+        let mut eq_n = 0;
+        for (i, (bl, br)) in self.eq_l.iter().zip(&self.eq_r).enumerate() {
+            if !(bl.is_bypass() && br.is_bypass()) {
+                eq_active[eq_n] = i;
+                eq_n += 1;
+            }
+        }
+        let eq_active = &eq_active[..eq_n];
+        let lp_on = !(self.lp[0].is_bypass() && self.lp[1].is_bypass());
 
         let mut energy = 0.0f32;
         let mut breath_g = 1.0;
@@ -459,7 +601,7 @@ impl Engine {
                 self.env = (self.env - fade_step).max(0.0);
             }
             // Raised-cosine fade shape sounds smoother than linear.
-            let env = 0.5 - 0.5 * (PI * self.env).cos();
+            let env = self.env_gain.get(self.env, |e| 0.5 - 0.5 * (PI * e).cos());
 
             let col = self.color.next(col_t);
             let mut l = self.src_l.next(col);
@@ -469,18 +611,22 @@ impl Engine {
             let w = self.width.next(wid_t);
             let m = (l + r) * 0.5;
             let s = (l - r) * 0.5;
-            let comp = (2.0 / (1.0 + w * w)).sqrt();
+            let comp = self.width_comp.get(w, |w| (2.0 / (1.0 + w * w)).sqrt());
             l = (m + s * w) * comp;
             r = (m - s * w) * comp;
 
-            for (bl, br) in self.eq_l.iter_mut().zip(self.eq_r.iter_mut()) {
-                l = bl.process(l);
-                r = br.process(r);
+            for &i in eq_active {
+                l = self.eq_l[i].process(l);
+                r = self.eq_r[i].process(r);
             }
-            l = self.lp[0].process(self.hp[0].process(l));
-            r = self.lp[1].process(self.hp[1].process(r));
+            l = self.hp[0].process(l);
+            r = self.hp[1].process(r);
+            if lp_on {
+                l = self.lp[0].process(l);
+                r = self.lp[1].process(r);
+            }
 
-            (l, r) = self.resonate(l, r, res_glide);
+            (l, r) = self.resonate(l, r);
             (l, r) = self.filter(l, r, filt_t);
             (l, r) = self.distort(l, r, dist_t, pre_t, drive);
 
@@ -490,24 +636,31 @@ impl Engine {
                 self.breath_phase -= 1.0;
             }
             let bd = self.breath_depth.next(bd_t);
-            let wave = 0.5 - 0.5 * (2.0 * PI * self.breath_phase).cos();
-            breath_g = 1.0 - bd * (1.0 - wave * wave * (3.0 - 2.0 * wave));
+            breath_g = if bd == 0.0 {
+                1.0
+            } else {
+                let wave = 0.5 - 0.5 * (2.0 * PI * self.breath_phase).cos();
+                1.0 - bd * (1.0 - wave * wave * (3.0 - 2.0 * wave))
+            };
             l *= breath_g;
             r *= breath_g;
 
             let mix = self.reverb_mix.next(mix_t);
             if mix > 0.0005 {
                 let (wl, wr) = self.reverb.process(l, r, size, damp, rev_width, predelay);
-                let dry = (1.0 - mix * mix).sqrt();
+                let dry = self.reverb_dry.get(mix, |m| (1.0 - m * m).sqrt());
                 l = l * dry + wl * mix * 2.2;
                 r = r * dry + wr * mix * 2.2;
             }
 
             // Equal-power balance.
             let pan = self.pan.next(pan_t);
-            let th = (pan + 1.0) * FRAC_PI_4;
-            l *= th.cos() * SQRT_2;
-            r *= th.sin() * SQRT_2;
+            let (gl, gr) = self.pan_gains.get(pan, |pan| {
+                let th = (pan + 1.0) * FRAC_PI_4;
+                (th.cos() * SQRT_2, th.sin() * SQRT_2)
+            });
+            l *= gl;
+            r *= gr;
 
             let vol = self.volume.next(vol_t) * env * 1.6;
             l = soft_clip(l * vol);
@@ -528,8 +681,50 @@ impl Engine {
     }
 }
 
+fn build_stream(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    format: cpal::SampleFormat,
+    shared: &Arc<Shared>,
+    engine: &Arc<Mutex<Engine>>,
+) -> Result<cpal::Stream, String> {
+    let channels = config.channels as usize;
+    let (shared, engine) = (shared.clone(), engine.clone());
+    // The lock is only ever held elsewhere while the stream is stopped.
+    let fill = move |data: &mut [f32]| match engine.try_lock() {
+        Some(mut e) => e.process(data, channels, &shared),
+        None => data.fill(0.0),
+    };
+    let err = |e| eprintln!("rumor: stream error: {e}");
+    match format {
+        cpal::SampleFormat::F32 => {
+            device.build_output_stream(config, move |data: &mut [f32], _| fill(data), err, None)
+        }
+        cpal::SampleFormat::I16 => {
+            // Render in f32 and convert.
+            let mut scratch: Vec<f32> = Vec::new();
+            device.build_output_stream(
+                config,
+                move |data: &mut [i16], _| {
+                    scratch.resize(data.len(), 0.0);
+                    fill(&mut scratch);
+                    for (d, s) in data.iter_mut().zip(&scratch) {
+                        *d = (s * i16::MAX as f32) as i16;
+                    }
+                },
+                err,
+                None,
+            )
+        }
+        other => return Err(format!("unsupported sample format {other:?}")),
+    }
+    .map_err(|e| e.to_string())
+}
+
 /// Start the output stream on its own thread (cpal streams are not Send on macOS).
-pub fn start(shared: Arc<RwLock<Settings>>, meter: Arc<Meter>) {
+/// The thread then sleeps, waking only to stop the stream once the sound has faded
+/// out and to start it again on play.
+pub fn start(shared: Arc<Shared>, meter: Arc<Meter>) {
     std::thread::Builder::new()
         .name("rumor-audio".into())
         .spawn(move || {
@@ -542,39 +737,16 @@ pub fn start(shared: Arc<RwLock<Settings>>, meter: Arc<Meter>) {
                 eprintln!("rumor: no output config");
                 return;
             };
+            let format = supported.sample_format();
             let config: cpal::StreamConfig = supported.config();
+            let mut large = config.clone();
+            if let cpal::SupportedBufferSize::Range { min, max } = *supported.buffer_size() {
+                large.buffer_size = cpal::BufferSize::Fixed(DEVICE_BUFFER.clamp(min, max));
+            }
             let sr = config.sample_rate.0 as f32;
-            let channels = config.channels as usize;
-            let mut engine = Engine::new(sr, shared.read().clone(), meter);
-            let err = |e| eprintln!("rumor: stream error: {e}");
-            let stream = match supported.sample_format() {
-                cpal::SampleFormat::F32 => device.build_output_stream(
-                    &config,
-                    move |data: &mut [f32], _| engine.render(data, channels, &shared),
-                    err,
-                    None,
-                ),
-                cpal::SampleFormat::I16 => {
-                    // Render in f32 and convert.
-                    let mut scratch: Vec<f32> = Vec::new();
-                    device.build_output_stream(
-                        &config,
-                        move |data: &mut [i16], _| {
-                            scratch.resize(data.len(), 0.0);
-                            engine.render(&mut scratch, channels, &shared);
-                            for (d, s) in data.iter_mut().zip(&scratch) {
-                                *d = (s * i16::MAX as f32) as i16;
-                            }
-                        },
-                        err,
-                        None,
-                    )
-                }
-                other => {
-                    eprintln!("rumor: unsupported sample format {other:?}");
-                    return;
-                }
-            };
+            let engine = Arc::new(Mutex::new(Engine::new(sr, &shared, meter.clone())));
+            let stream = build_stream(&device, &large, format, &shared, &engine)
+                .or_else(|_| build_stream(&device, &config, format, &shared, &engine));
             let stream = match stream {
                 Ok(s) => s,
                 Err(e) => {
@@ -582,12 +754,28 @@ pub fn start(shared: Arc<RwLock<Settings>>, meter: Arc<Meter>) {
                     return;
                 }
             };
-            if let Err(e) = stream.play() {
-                eprintln!("rumor: cannot start stream: {e}");
-                return;
-            }
-            // Keep the stream alive for the life of the app.
+            let _ = shared.engine.set(engine.clone());
+            let _ = shared.waker.set(std::thread::current());
+            let mut running = false;
             loop {
+                let wanted = !meter.idle.load(Ordering::Relaxed) || shared.read().playing;
+                if wanted && !running {
+                    shared.catch_up();
+                    shared.stopped.store(false, Ordering::Release);
+                    match stream.play() {
+                        Ok(()) => running = true,
+                        Err(e) => eprintln!("rumor: cannot start the stream: {e}"),
+                    }
+                } else if !wanted && running {
+                    match stream.pause() {
+                        Ok(()) => {
+                            running = false;
+                            engine.lock().caught_up = Instant::now();
+                            shared.stopped.store(true, Ordering::Release);
+                        }
+                        Err(e) => eprintln!("rumor: cannot stop the stream: {e}"),
+                    }
+                }
                 std::thread::park();
             }
         })
@@ -601,9 +789,9 @@ mod tests {
 
     const SR: f32 = 48000.0;
 
-    fn engine(s: Settings) -> (Engine, RwLock<Settings>) {
-        let shared = RwLock::new(s.clone());
-        (Engine::new(SR, s, Arc::new(Meter::default())), shared)
+    fn engine(s: Settings) -> (Engine, Shared) {
+        let shared = Shared::new(s);
+        (Engine::new(SR, &shared, Arc::new(Meter::default())), shared)
     }
 
     #[test]
@@ -637,7 +825,7 @@ mod tests {
         let (mut e, shared) = engine(s);
         let mut buf = vec![0.0f32; 1024];
         for _ in 0..400 {
-            e.render(&mut buf, 2, &shared);
+            e.process(&mut buf, 2, &shared);
             assert!(buf.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
         }
     }
@@ -656,7 +844,7 @@ mod tests {
             let mut buf = vec![0.0f32; 1024];
             let mut mono = Vec::new();
             for i in 0..200 {
-                e.render(&mut buf, 2, &shared);
+                e.process(&mut buf, 2, &shared);
                 if i > 100 {
                     mono.extend(buf.chunks(2).map(|c| c[0]));
                 }
@@ -688,5 +876,85 @@ mod tests {
         let at_period = ac(lag).max(ac(lag + 1)).max(ac(lag - 1));
         let off = ac(lag / 2 + 37);
         assert!(at_period > 0.5, "autocorr at period {at_period}, off {off}");
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::settings::{Chord, Modulator, Resonator, Shape};
+
+    /// Four resonators, filter, distortion, reverb, breathing and six modulators.
+    fn heavy() -> Settings {
+        let res = |id, root, chord| Resonator {
+            id,
+            root,
+            chord,
+            mix: 0.6,
+            feedback: 0.9,
+            ..Default::default()
+        };
+        let m = |id, shape, target: &str| Modulator {
+            id,
+            shape,
+            target: target.into(),
+            rate: 0.3,
+            depth: 0.5,
+            ..Default::default()
+        };
+        Settings {
+            playing: true,
+            eq: [3.0, -2.0, 4.0, 0.0, 1.0, -3.0, 2.0, 0.0, -1.0, 2.0],
+            reverb_mix: 0.4,
+            breath_depth: 0.4,
+            resonators: vec![
+                res(1, 110.0, Chord::Fifth),
+                res(2, 165.0, Chord::Major),
+                res(3, 220.0, Chord::Minor),
+                res(4, 82.0, Chord::Seventh),
+            ],
+            filter_mode: FilterMode::Bp,
+            filter_res: 0.6,
+            dist_mode: DistMode::Soft,
+            dist_drive: 0.5,
+            dist_tone: 6000.0,
+            mods: vec![
+                m(1, Shape::Perlin, "filterFreq"),
+                m(2, Shape::Smooth, "eq"),
+                m(3, Shape::Sine, "res2.root"),
+                m(4, Shape::Steps, "pan"),
+                m(5, Shape::Triangle, "lowCut"),
+                m(6, Shape::Sine, "mod1.rate"),
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// Seconds of audio rendered per second of CPU, best of several runs.
+    fn realtime(s: &Settings) -> f64 {
+        let secs = 10.0;
+        let mut best = 0.0f64;
+        for _ in 0..5 {
+            let shared = Shared::new(s.clone());
+            let mut e = Engine::new(48000.0, &shared, Arc::new(Meter::default()));
+            let mut buf = vec![0.0f32; DEVICE_BUFFER as usize * 2];
+            let t = Instant::now();
+            for _ in 0..(secs * 48000.0) as usize / DEVICE_BUFFER as usize {
+                e.process(&mut buf, 2, &shared);
+            }
+            best = best.max(secs / t.elapsed().as_secs_f64());
+        }
+        best
+    }
+
+    #[test]
+    #[ignore = "benchmark: cargo test --release -- --ignored --nocapture"]
+    fn realtime_factor() {
+        let plain = Settings {
+            playing: true,
+            ..Default::default()
+        };
+        println!("heavy: {:.0}x realtime", realtime(&heavy()));
+        println!("plain: {:.0}x realtime", realtime(&plain));
     }
 }

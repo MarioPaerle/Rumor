@@ -18,10 +18,15 @@
 const cv = document.getElementById("wave");
 const ctx = cv.getContext("2d", { alpha: false });
 const CONSOLE_H = 236; // height of the controls along the bottom
-let W = 0, H = 0;
+let W = 0, H = 0, dpr = 1;
+
+// Rows touched by recent frames. Older rows have been lifted back to white,
+// so fading them again changes nothing.
+const DIRTY_FRAMES = 90; // > 255 / 3, the lift per frame
+const dirty = [];
 
 function resizeCanvas() {
-  const dpr = window.devicePixelRatio || 1;
+  dpr = window.devicePixelRatio || 1;
   W = window.innerWidth;
   H = window.innerHeight;
   cv.width = Math.round(W * dpr);
@@ -29,6 +34,7 @@ function resizeCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, W, H);
+  dirty.length = 0;
 }
 
 function mulberry(a) {
@@ -139,7 +145,53 @@ function wave(u, phase, ph2) {
 
 let NP = 0, env = null, carrier = null;
 const cw = new Float32Array(FRACTAL);
+const tau = 2 * Math.PI;
+// What one frame shares between its parts.
+const P = { cy: 0, Hs: 0, act: 0, life: 0, widthEff: 0, twist: 0, drift: 0, shapeY: null, colorful: false };
+let yMin = 0, yMax = 0; // rows drawn this frame
+let ribbonY = null; // every string's trace, string after string
 
+const xs = (j) => -20 + (W + 40) * (j / (NP - 1));
+const ink = (alpha) => `rgba(0,0,0,${alpha.toFixed(3)})`;
+
+/** A spectrum across the width, drifting slowly. */
+function spectrum(alpha, shift) {
+  const g = ctx.createLinearGradient(0, 0, W, 0);
+  const sat = Math.round(V.palSat * 100), lig = Math.round(V.palLight * 100);
+  for (let k = 0; k <= 6; k++) {
+    const t = k / 6;
+    const hue = (((V.palHue + V.palSpan * t + shift + hueAcc) % 360) + 360) % 360;
+    g.addColorStop(t, `hsla(${hue.toFixed(1)},${sat}%,${lig}%,${alpha.toFixed(3)})`);
+  }
+  return g;
+}
+
+// Stroking with a gradient is very slow in WebKit, so colour strokes are cut
+// into short pieces, each in the solid colour the spectrum has where it lies.
+const RUN = 12; // points of a string per piece
+const SLICES = 48; // columns of hairs
+
+function hslRgb(h, s, l) {
+  const k = (n) => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  const f = (n) => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+  return [f(0), f(8), f(4)];
+}
+
+/** The stops of `spectrum`, as RGB. */
+function paletteStops(shift) {
+  const stops = [];
+  for (let k = 0; k <= 6; k++) {
+    const hue = (((V.palHue + V.palSpan * (k / 6) + shift + hueAcc) % 360) + 360) % 360;
+    stops.push(hslRgb(hue, V.palSat, V.palLight));
+  }
+  return stops;
+}
+/** The spectrum's colour at `x`, as the gradient would blend it. */
+function colourAt(stops, x, alpha) {
+  const t = clamp(x / W, 0, 1) * 6, i = Math.min(5, Math.floor(t)), f = t - i;
+  const a = stops[i], b = stops[i + 1];
+  return `rgba(${Math.round(a[0] + (b[0] - a[0]) * f)},${Math.round(a[1] + (b[1] - a[1]) * f)},${Math.round(a[2] + (b[2] - a[2]) * f)},${alpha.toFixed(3)})`;
+}
 function drawWave(dt) {
   easeVisual(dt);
 
@@ -148,14 +200,9 @@ function drawWave(dt) {
   tv += dt * (0.6 + 4.2 * V.vSpeed) * (0.08 + 0.92 * act);
 
   // ---- fade the previous frame (reverb = persistence)
-  const pers = clamp(0.08 + V.vTrail * 0.6 + V.reverbMix * (0.25 + 0.35 * V.reverbSize), 0, 0.95);
-  ctx.globalCompositeOperation = "source-over";
-  ctx.fillStyle = `rgba(255,255,255,${(1 - pers).toFixed(3)})`;
-  ctx.fillRect(0, 0, W, H);
-  ctx.globalCompositeOperation = "lighter"; // lifts the 8-bit residue so trails always clear to white
-  ctx.fillStyle = "rgb(3,3,3)";
-  ctx.fillRect(0, 0, W, H);
-  ctx.globalCompositeOperation = "source-over";
+  fadeTrails(clamp(0.08 + V.vTrail * 0.6 + V.reverbMix * (0.25 + 0.35 * V.reverbSize), 0, 0.95));
+  yMin = Infinity;
+  yMax = -Infinity;
 
   // ---- geometry
   const cy = (H - CONSOLE_H) * 0.5 + 40;
@@ -167,12 +214,59 @@ function drawWave(dt) {
   NP = Math.max(90, Math.min(320, Math.round(W / 4.5)));
   if (!env || env.length !== NP) { env = new Float32Array(NP); carrier = new Float32Array(NP); }
 
-  // ---- envelope: a physical-ish reading of the EQ in log-frequency
+  const peak = shapeEnvelope();
+  const reach = peak * Hs * 1.05;
+  if (reach > room) Hs *= room / reach;
+
+  // Strong resonance pulls the strings together, as a tuned string would.
+  const widthEff = clamp(V.width, 0, 1) * (0.15 + 0.85 * act) * (1 - 0.5 * V.droneMix * V.droneFeedback);
+  tr += dt * (0.6 + 4.2 * V.vSpeed) * (0.08 + 0.92 * act) * Math.sqrt(Math.exp(V.droneRoot) / 110);
+  const drift = V.pan * 0.35;
+
+  // Shared carrier (centre of the bundle), itself ringing.
+  for (let j = 0; j < NP; j++) {
+    const u = j / (NP - 1) + drift * 0.15;
+    carrier[j] = wave(u, 0, 0) + 0.14 * widthEff * Math.sin(Math.PI * u * 3.2 + 0.4) * Math.sin(tv * 1.3)
+      + 0.08 * Math.sin(Math.PI * u * 7.1 + 1.1) * Math.sin(tv * -2.1 + 0.7);
+  }
+
+  // ---- colour: ink, or in colour themes a spectrum across the width, drifting slowly
+  hueAcc = (hueAcc + dt * V.palDrift * 40) % 360;
+
+  P.cy = cy; P.Hs = Hs; P.act = act; P.life = life; P.widthEff = widthEff; P.drift = drift;
+  P.twist = widthEff * (0.5 + 3.4 * V.vTwist);
+  P.shapeY = distortion();
+  P.colorful = isColourTheme();
+  drawRibbons();
+  drawFuzz();
+  drawThread();
+
+  dirty.push([yMin, yMax]);
+  if (dirty.length > DIRTY_FRAMES) dirty.shift();
+}
+
+/** Fade the rows recent frames drew on toward white. */
+function fadeTrails(pers) {
+  let top = Infinity, bottom = -Infinity;
+  for (const [a, b] of dirty) { top = Math.min(top, a); bottom = Math.max(bottom, b); }
+  top = Math.max(0, Math.floor(top - 3));
+  bottom = Math.min(H, Math.ceil(bottom + 3));
+  if (bottom <= top) return;
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = `rgba(255,255,255,${(1 - pers).toFixed(3)})`;
+  ctx.fillRect(0, top, W, bottom - top);
+  ctx.globalCompositeOperation = "lighter"; // lifts the 8-bit residue so trails always clear to white
+  ctx.fillStyle = "rgb(3,3,3)";
+  ctx.fillRect(0, top, W, bottom - top);
+  ctx.globalCompositeOperation = "source-over";
+}
+
+/** The envelope: a physical-ish reading of the EQ in log-frequency. Returns its peak. */
+function shapeEnvelope() {
   const sigma = 0.95 / clamp(V.eqQ, 0.3, 4);
   const lc = Math.exp(V.lowCut), hc = Math.exp(V.highCut);
   const sl = time * 0.16, i0 = Math.floor(sl), fr = sl - i0, sm = fr * fr * (3 - 2 * fr);
   // Resonator harmonics (chord voices × partials) as narrow teeth.
-  const f0 = Math.exp(V.droneRoot);
   const harm = [];
   if (V.droneMix > 0.002) {
     const top = Math.max(...sounding.map((r) => r.mix), 0.001);
@@ -222,48 +316,27 @@ function drawWave(dt) {
   }
   const norm = peak > 1.6 ? 1.6 / peak : 1;
   for (let j = 0; j < NP; j++) env[j] *= norm;
-  const reach = peak * norm * Hs * 1.05;
-  if (reach > room) Hs *= room / reach;
+  return peak * norm;
+}
 
-  // Strong resonance pulls the strings together, as a tuned string would.
-  const widthEff = clamp(V.width, 0, 1) * (0.15 + 0.85 * act) * (1 - 0.5 * V.droneMix * V.droneFeedback);
-  tr += dt * (0.6 + 4.2 * V.vSpeed) * (0.08 + 0.92 * act) * Math.sqrt(f0 / 110);
+/** The distortion as a shaper of the trace, or null when it is off. */
+function distortion() {
+  if (distOn < 0.002) return null;
   const dk = 1 + 3.5 * V.distDrive, dq = 0.32 - 0.26 * V.distDrive, tdk = Math.tanh(dk);
-  const shapeY = distOn < 0.002 ? null : (x) => {
+  const mode = lastDist, mix = distOn;
+  return (x) => {
     let y;
-    if (lastDist === "hard") y = clamp(x * dk, -0.85, 0.85);
-    else if (lastDist === "fold") y = Math.sin(x * dk * 1.6) * 0.85;
-    else if (lastDist === "crush") y = Math.round(x / dq) * dq;
+    if (mode === "hard") y = clamp(x * dk, -0.85, 0.85);
+    else if (mode === "fold") y = Math.sin(x * dk * 1.6) * 0.85;
+    else if (mode === "crush") y = Math.round(x / dq) * dq;
     else y = (Math.tanh(x * dk) / tdk) * 0.95;
-    return x + (y - x) * distOn;
+    return x + (y - x) * mix;
   };
-  const twist = widthEff * (0.5 + 3.4 * V.vTwist);
-  const drift = V.pan * 0.35;
-  const xs = (j) => -20 + (W + 40) * (j / (NP - 1));
+}
 
-  // Shared carrier (centre of the bundle), itself ringing.
-  for (let j = 0; j < NP; j++) {
-    const u = j / (NP - 1) + drift * 0.15;
-    carrier[j] = wave(u, 0, 0) + 0.14 * widthEff * Math.sin(Math.PI * u * 3.2 + 0.4) * Math.sin(tv * 1.3)
-      + 0.08 * Math.sin(Math.PI * u * 7.1 + 1.1) * Math.sin(tv * -2.1 + 0.7);
-  }
-
-  // ---- colour: ink, or in colour themes a spectrum across the width, drifting slowly
-  const colorful = isColourTheme();
-  hueAcc = (hueAcc + dt * V.palDrift * 40) % 360;
-  const sat = Math.round(V.palSat * 100), lig = Math.round(V.palLight * 100);
-  const spectrum = (alpha, shift) => {
-    const g = ctx.createLinearGradient(0, 0, W, 0);
-    for (let k = 0; k <= 6; k++) {
-      const t = k / 6;
-      const hue = (((V.palHue + V.palSpan * t + shift + hueAcc) % 360) + 360) % 360;
-      g.addColorStop(t, `hsla(${hue.toFixed(1)},${sat}%,${lig}%,${alpha.toFixed(3)})`);
-    }
-    return g;
-  };
-  const ink = (alpha) => `rgba(0,0,0,${alpha.toFixed(3)})`;
-
-  // ---- ribbons (pink)
+/** Ribbons (pink): every string lives on its own. */
+function drawRibbons() {
+  const { cy, Hs, act, life, widthEff, twist, drift, shapeY, colorful } = P;
   const nStr = strandCount(V.vStrands);
   const pinkness = V.color;
   const ribbonAlpha = clamp(10 / nStr, 0.05, 0.36) * (0.55 + 0.9 * V.vWeight) * (0.18 + 0.82 * pinkness) * (0.45 + 0.55 * life);
@@ -271,18 +344,14 @@ function drawWave(dt) {
   // Pink owns the strings' independent 1/f motion; the shared shape gives way to it.
   const fractalAmt = (0.25 + 0.95 * pinkness) * (0.25 + 0.75 * widthEff) * (0.55 + 0.9 * V.vTwist) * (0.3 + 0.7 * act);
   const shared = 1 - 0.4 * pinkness * widthEff;
-  const glow = S.theme === "colour-dark" ? 1.8 : 1.25;
-  const grads = colorful ? [0, 1, 2].map((i) => spectrum(ribbonAlpha * glow, i * V.palSpread * 120)) : null;
-  ctx.lineWidth = 0.45 + V.vWeight * 1.05;
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = ink(ribbonAlpha);
-  const tau = 2 * Math.PI;
+  if (!ribbonY || ribbonY.length < nStr * NP) ribbonY = new Float32Array(MAX_STRANDS * NP);
+  let top = Infinity, bottom = -Infinity;
   for (let s = 0; s < nStr; s++) {
     const st = strands[s % MAX_STRANDS];
     const sp = nStr > 1 ? (s / (nStr - 1)) * 2 - 1 : 0;
     const m = lerp(1, st.amp, 0.3 + 0.7 * widthEff) * (1 - Math.abs(sp) * 0.22 * widthEff);
-    // Every string lives on its own: it swells, wanders through the bundle,
-    // rings on its own harmonic, carries ripples, and moves with a 1/f spectrum.
+    // It swells, wanders through the bundle, rings on its own harmonic,
+    // carries ripples, and moves with a 1/f spectrum.
     const swell = 0.7 + 0.3 * Math.sin(tv * st.w1 + st.ph);
     const phase = sp * twist + Math.sin(time * st.mig + st.ph2) * 1.4 * widthEff;
     const ring = (0.1 + 0.3 * V.vTwist) * (0.25 + 0.75 * widthEff) * (1 + 0.8 * V.droneMix)
@@ -293,8 +362,7 @@ function drawWave(dt) {
       const c = st.comps[o];
       cw[o] = c.a * fractalAmt * (0.35 + 0.65 * Math.sin(tv * c.wob + c.ph) * Math.sin(tv * c.wob * 0.61 + c.ph * 1.3));
     }
-    if (grads) ctx.strokeStyle = grads[s % 3];
-    ctx.beginPath();
+    const base = s * NP;
     for (let j = 0; j < NP; j++) {
       const u = j / (NP - 1) + drift * 0.15;
       const w = wave(u, phase, st.ph * widthEff * 0.25);
@@ -309,56 +377,108 @@ function drawWave(dt) {
       let o = env[j] * (w * m * swell * shared + standing + ripple + fractal + jitter * (0.3 + widthEff));
       if (shapeY) o = shapeY(o);
       const y = cy + Hs * o;
-      if (j === 0) ctx.moveTo(xs(j), y); else ctx.lineTo(xs(j), y);
+      ribbonY[base + j] = y;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
     }
-    ctx.stroke();
   }
+  if (!(bottom >= top)) return;
+  if (top < yMin) yMin = top;
+  if (bottom > yMax) yMax = bottom;
 
-  // ---- fuzz (white): thousands of short hairs scattered through the envelope
-  const whiteness = 1 - pinkness;
+  ctx.lineWidth = 0.45 + V.vWeight * 1.05;
+  ctx.lineJoin = "round";
+  if (!colorful) {
+    ctx.strokeStyle = ink(ribbonAlpha);
+    for (let s = 0; s < nStr; s++) strokeTrace(s * NP, 0, NP - 1);
+    return;
+  }
+  // In colour every string is cut into pieces; strings cut at different points.
+  const glow = S.theme === "colour-dark" ? 1.8 : 1.25;
+  const alpha = Math.min(1, ribbonAlpha * glow);
+  const palettes = [0, 1, 2].map((g) => paletteStops(g * V.palSpread * 120));
+  for (let s = 0; s < nStr; s++) {
+    const stops = palettes[s % 3];
+    for (let a = 0, b = (s * 5) % RUN || RUN; a < NP - 1; a = b, b += RUN) {
+      if (b > NP - 1) b = NP - 1;
+      ctx.strokeStyle = colourAt(stops, (xs(a) + xs(b)) / 2, alpha);
+      strokeTrace(s * NP, a, b);
+    }
+  }
+}
+
+/** Stroke points `a`..`b` of the string whose trace starts at `base` in ribbonY. */
+function strokeTrace(base, a, b) {
+  ctx.beginPath();
+  ctx.moveTo(xs(a), ribbonY[base + a]);
+  for (let j = a + 1; j <= b; j++) ctx.lineTo(xs(j), ribbonY[base + j]);
+  ctx.stroke();
+}
+
+/** Fuzz (white): thousands of short hairs scattered through the envelope. */
+function drawFuzz() {
+  const { cy, Hs, act, life, widthEff, shapeY, colorful } = P;
+  const whiteness = 1 - V.color;
   const hairsPerCol = Math.round((6 + 72 * V.vGrain) * whiteness * (0.25 + 0.75 * life));
-  if (hairsPerCol > 0) {
-    const colStep = 2.2;
-    const layers = [0.09, 0.17, 0.32].map((a) => a * (0.6 + 0.8 * V.vWeight) * (0.4 + 0.6 * whiteness));
-    const paths = layers.map(() => new Path2D());
-    const spreadK = Hs * (0.16 + 0.42 * widthEff);
-    const hairLen = 4 + 30 * (0.3 + V.vGrain) * (0.4 + 0.6 * act);
-    for (let x = -4; x < W + 4; x += colStep) {
-      const fj = ((x + 20) / (W + 40)) * (NP - 1);
-      const j0 = Math.max(0, Math.min(NP - 2, Math.floor(fj)));
-      const t = fj - j0;
-      const e = env[j0] + (env[j0 + 1] - env[j0]) * t;
-      const c = carrier[j0] + (carrier[j0 + 1] - carrier[j0]) * t;
-      const yc = cy + Hs * (shapeY ? shapeY(e * c) : e * c);
-      const n = Math.round(hairsPerCol * clamp(e, 0.15, 1.6));
-      for (let h = 0; h < n; h++) {
-        const g = (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
-        const y = yc + g * spreadK * e;
-        const L = (0.6 + Math.pow(Math.random(), 3) * 1.8) * hairLen * Math.min(1.3, e) * (1 - Math.abs(g) * 0.25);
-        const dir = Math.random() < 0.5 ? -1 : 1;
-        const xx = x + (Math.random() - 0.5) * colStep;
-        const p = paths[(h + (Math.random() * 3) | 0) % 3];
-        p.moveTo(xx, y);
-        p.lineTo(xx + (Math.random() - 0.5) * 1.2, y + dir * L);
-      }
+  if (hairsPerCol <= 0) return;
+  const colStep = 2.2;
+  const layers = [0.09, 0.17, 0.32].map((a) => a * (0.6 + 0.8 * V.vWeight) * (0.4 + 0.6 * whiteness));
+  const K = colorful ? SLICES : 1; // in colour each layer of hairs is cut into columns
+  const paths = Array.from({ length: 3 * K }, () => new Path2D());
+  const spreadK = Hs * (0.16 + 0.42 * widthEff);
+  const hairLen = 4 + 30 * (0.3 + V.vGrain) * (0.4 + 0.6 * act);
+  let top = Infinity, bottom = -Infinity;
+  for (let x = -4; x < W + 4; x += colStep) {
+    const fj = ((x + 20) / (W + 40)) * (NP - 1);
+    const j0 = Math.max(0, Math.min(NP - 2, Math.floor(fj)));
+    const t = fj - j0;
+    const e = env[j0] + (env[j0 + 1] - env[j0]) * t;
+    const c = carrier[j0] + (carrier[j0 + 1] - carrier[j0]) * t;
+    const yc = cy + Hs * (shapeY ? shapeY(e * c) : e * c);
+    const n = Math.round(hairsPerCol * clamp(e, 0.15, 1.6));
+    const slice = Math.min(K - 1, Math.max(0, Math.floor(((x + 4) / (W + 8)) * K)));
+    for (let h = 0; h < n; h++) {
+      const g = (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
+      const y = yc + g * spreadK * e;
+      const L = (0.6 + Math.pow(Math.random(), 3) * 1.8) * hairLen * Math.min(1.3, e) * (1 - Math.abs(g) * 0.25);
+      const dir = Math.random() < 0.5 ? -1 : 1;
+      const xx = x + (Math.random() - 0.5) * colStep;
+      const p = paths[((h + (Math.random() * 3) | 0) % 3) * K + slice];
+      const y2 = y + dir * L;
+      p.moveTo(xx, y);
+      p.lineTo(xx + (Math.random() - 0.5) * 1.2, y2);
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+      if (y2 < top) top = y2;
+      if (y2 > bottom) bottom = y2;
     }
-    ctx.lineWidth = 0.5 + V.vWeight * 0.5;
-    paths.forEach((p, i) => {
-      ctx.strokeStyle = colorful ? spectrum(layers[i] * 1.2, i * 30) : ink(layers[i]);
-      ctx.stroke(p);
-    });
   }
+  ctx.lineWidth = 0.5 + V.vWeight * 0.5;
+  for (let i = 0; i < 3; i++) {
+    const stops = colorful ? paletteStops(i * 30) : null;
+    const alpha = colorful ? Math.min(1, layers[i] * 1.2) : layers[i];
+    for (let k = 0; k < K; k++) {
+      ctx.strokeStyle = colorful ? colourAt(stops, ((k + 0.5) / K) * (W + 8) - 4, alpha) : ink(alpha);
+      ctx.stroke(paths[i * K + k]);
+    }
+  }
+  if (top < yMin) yMin = top;
+  if (bottom > yMax) yMax = bottom;
+}
 
-  // ---- the still thread, visible as the sound leaves
-  if (life < 0.6) {
-    const ta = 0.55 * (1 - life / 0.6);
-    ctx.strokeStyle = colorful ? spectrum(ta, 0) : ink(ta);
-    ctx.lineWidth = 0.8;
-    ctx.beginPath();
-    for (let j = 0; j < NP; j++) {
-      const y = cy + env[j] * Hs * carrier[j];
-      if (j === 0) ctx.moveTo(xs(j), y); else ctx.lineTo(xs(j), y);
-    }
-    ctx.stroke();
+/** The still thread, visible as the sound leaves. */
+function drawThread() {
+  const { cy, Hs, life, colorful } = P;
+  if (life >= 0.6) return;
+  const ta = 0.55 * (1 - life / 0.6);
+  ctx.strokeStyle = colorful ? spectrum(ta, 0) : ink(ta);
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  for (let j = 0; j < NP; j++) {
+    const y = cy + env[j] * Hs * carrier[j];
+    if (y < yMin) yMin = y;
+    if (y > yMax) yMax = y;
+    if (j === 0) ctx.moveTo(xs(j), y); else ctx.lineTo(xs(j), y);
   }
+  ctx.stroke();
 }

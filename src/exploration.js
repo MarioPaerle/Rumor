@@ -472,7 +472,7 @@ function renderExploreMenu() {
   const off = S.exploreOff || [];
   $("#exploreMenu").innerHTML = EXPLORE_GROUPS.map(([g, label]) => `<button data-g="${g}" class="${off.includes(g) ? "off" : "on"}">${label}</button>`).join("")
     + `<button class="all" data-g="">All</button>`;
-  $("#exploreFilter").textContent = off.length ? `Filters · ${off.length} off` : "Filters";
+  $("#exploreFilter").textContent = off.length ? `Explore filters · ${off.length} off` : "Explore filters";
   $("#exploreFilter").classList.toggle("active", off.length > 0);
 }
 
