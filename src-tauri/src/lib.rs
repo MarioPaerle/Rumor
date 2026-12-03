@@ -87,6 +87,7 @@ impl App {
         self.settings.edit(|s| {
             let (playing, volume, theme) = (s.playing, s.volume, std::mem::take(&mut s.theme));
             let explore_off = std::mem::take(&mut s.explore_off);
+            let motion = std::mem::take(&mut s.motion);
             let pal = (
                 s.pal_hue,
                 s.pal_span,
@@ -100,6 +101,7 @@ impl App {
             s.volume = volume;
             s.theme = theme;
             s.explore_off = explore_off;
+            s.motion = motion;
             (
                 s.pal_hue,
                 s.pal_span,

@@ -3,7 +3,7 @@
 
 // Never touched by exploration: transport, timing and the look.
 const KEEP = [
-  "playing", "volume", "theme", "fade", "sleep", "eqRange", "exploreOff",
+  "playing", "volume", "theme", "motion", "fade", "sleep", "eqRange", "exploreOff",
   "bpm", "drums", "drumHallMix", "drumHallSize", "drumHallDecay", "drumHallDamp", "drumHallPredelay",
 ];
 

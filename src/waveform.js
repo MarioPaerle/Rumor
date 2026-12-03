@@ -201,7 +201,9 @@ function drawWave(dt) {
   tv += dt * (0.6 + 4.2 * V.vSpeed) * (0.08 + 0.92 * act);
 
   // ---- fade the previous frame (reverb = persistence)
-  fadeTrails(clamp(0.08 + V.vTrail * 0.6 + V.reverbMix * (0.25 + 0.35 * V.reverbSize), 0, 0.95));
+  // Trails are tuned per 60th of a second: fewer frames fade more each, so they last as long.
+  const frames60 = dt * 60;
+  fadeTrails(Math.pow(clamp(0.08 + V.vTrail * 0.6 + V.reverbMix * (0.25 + 0.35 * V.reverbSize), 0, 0.95), frames60), frames60);
   yMin = Infinity;
   yMax = -Infinity;
 
@@ -247,7 +249,7 @@ function drawWave(dt) {
 }
 
 /** Fade the rows recent frames drew on toward white. */
-function fadeTrails(pers) {
+function fadeTrails(pers, frames60) {
   let top = Infinity, bottom = -Infinity;
   for (const [a, b] of dirty) { top = Math.min(top, a); bottom = Math.max(bottom, b); }
   top = Math.max(0, Math.floor(top - 3));
@@ -257,7 +259,8 @@ function fadeTrails(pers) {
   ctx.fillStyle = `rgba(255,255,255,${(1 - pers).toFixed(3)})`;
   ctx.fillRect(0, top, W, bottom - top);
   ctx.globalCompositeOperation = "lighter"; // lifts the 8-bit residue so trails always clear to white
-  ctx.fillStyle = "rgb(3,3,3)";
+  const lift = Math.min(255, Math.round(3 * frames60));
+  ctx.fillStyle = `rgb(${lift},${lift},${lift})`;
   ctx.fillRect(0, top, W, bottom - top);
   ctx.globalCompositeOperation = "source-over";
 }

@@ -59,6 +59,8 @@ pub struct Settings {
     pub theme: String,
     /// Explore groups the listener has switched off (kept across presets).
     pub explore_off: Vec<String>,
+    /// How often the picture is redrawn: fluid | normal | calm | still (kept across presets).
+    pub motion: String,
     // ----- palette of the colour themes (visual only, modulatable, kept across presets)
     pub pal_hue: f32,
     pub pal_span: f32,
@@ -328,6 +330,7 @@ impl Default for Settings {
             mods: Vec::new(),
             theme: "light".into(),
             explore_off: Vec::new(),
+            motion: "normal".into(),
             pal_hue: 350.0,
             pal_span: 280.0,
             pal_sat: 0.88,

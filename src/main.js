@@ -504,6 +504,9 @@ function card(num, on, middle, { toggle, remove }) {
 // ------------------------------------------------------------------ settings panel
 
 const THEMES = [["light", "Light"], ["dark", "Dark"], ["colour", "Colour"], ["colour-dark", "Colour on dark"]];
+// Frames a second for each motion setting: drawing is nearly all the energy Rumor uses while playing.
+const MOTIONS = [["fluid", "Fluid"], ["normal", "Normal"], ["calm", "Calm"], ["still", "Still"]];
+const MOTION_FPS = { fluid: 60, normal: 30, calm: 12, still: 1 };
 
 // Rows marked `keep` change the picture or the timing, not the sound: they don't make a preset "edited".
 const SECTIONS = [
@@ -567,6 +570,7 @@ const SECTIONS = [
       { k: "vWeight", label: "Line weight", min: 0, max: 1, step: 0.001, fmt: pct },
       { k: "vHeight", label: "Height", min: 0, max: 1, step: 0.001, fmt: pct },
       { k: "theme", label: "Theme", keep: true, choices: THEMES, onChange: applyTheme },
+      { k: "motion", label: "Motion", keep: true, choices: MOTIONS },
     ],
   },
   {
@@ -1209,13 +1213,16 @@ async function pollMeter() {
 function frame(now) {
   frameId = 0;
   frameTimer = 0;
+  const fps = MOTION_FPS[S.motion] ?? 30;
+  const busy = now - lastInput < 1500 || drift || isOpen("mods");
   if (idle(now)) frameTimer = setTimeout(() => frame(performance.now()), IDLE_MS);
+  else if (fps < 60 && !busy) frameTimer = setTimeout(() => frame(performance.now()), 1000 / fps);
   else frameId = requestAnimationFrame(frame);
   if (!meterBusy && now - lastMeter >= 40) {
     lastMeter = now;
     pollMeter();
   }
-  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  const dt = Math.min(1, (now - lastFrame) / 1000);
   lastFrame = now;
   if (easeDisplay(dt)) { renderKnobs(); renderEq(); renderLiveRows(); }
   if (isOpen("settings")) renderSwatch();

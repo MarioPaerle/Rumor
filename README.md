@@ -43,6 +43,21 @@ Grab **[Rumor.dmg](https://github.com/MarioPaerle/Rumor/releases/latest/download
 
 Rumor isn't signed with an Apple developer certificate, so the first time macOS will say it can't check it. Click **Done**, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only do this once. (Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Rumor.app`.)
 
+## Energy
+
+Almost all the energy Rumor uses while it plays goes into drawing the moving picture; the sound itself costs a few percent of one core. With the window minimised or hidden nothing is drawn, and when paused the audio switches off entirely, so the Mac can sleep.
+
+With the window open, **Settings → Picture → Motion** chooses how often the picture is redrawn. Rough share of one Apple Silicon core while playing, window open:
+
+| Motion | Frames a second | CPU |
+|---|---|---|
+| Fluid | 60 | ~65% |
+| Normal (default) | 30 | ~43% |
+| Calm | 12 | ~21% |
+| Still | 1 | ~1% |
+
+A picture that moves can't be free: if you want Rumor to cost nothing, choose Still, or minimise the window.
+
 ## Keys
 
 `space` play · `←` `→` presets · `↑` `↓` volume · `R` explore · `V` vary · `⌘Z` back · `N` resonances · `M` modulation · `D` drums · `H` strike · `T` theme
