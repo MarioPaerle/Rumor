@@ -534,14 +534,14 @@ const SECTIONS = [
     ],
   },
   {
-    title: "Filter", rows: [
+    title: "Filter", pro: true, rows: [
       { k: "filterMode", label: "Type", choices: [["off", "Off"], ["lp", "Low-pass"], ["bp", "Band-pass"], ["hp", "High-pass"]] },
       { k: "filterFreq", label: "Frequency", min: 30, max: 18000, log: true, fmt: hz },
       { k: "filterRes", label: "Resonance", min: 0, max: 1, step: 0.001, fmt: pct },
     ],
   },
   {
-    title: "Distortion", rows: [
+    title: "Distortion", pro: true, rows: [
       { k: "distMode", label: "Type", choices: [["off", "Off"], ["soft", "Soft"], ["hard", "Hard"], ["fold", "Fold"], ["crush", "Bitcrush"]] },
       { k: "distDrive", label: "Drive", min: 0, max: 1, step: 0.001, fmt: pct },
       { k: "distTone", label: "Tone", min: 500, max: 20000, log: true, fmt: (v) => (v > 19500 ? "open" : hz(v)) },
@@ -566,19 +566,19 @@ const SECTIONS = [
   },
   {
     title: "Picture", rows: [
-      { k: "vStrands", label: "Strands", min: 0, max: 1, step: 0.001, fmt: (v) => `${strandCount(v)}` },
-      { k: "vGrain", label: "Grain", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vSpeed", label: "Vibration", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vTwist", label: "Twist", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vTrail", label: "Trail", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vWeight", label: "Line weight", min: 0, max: 1, step: 0.001, fmt: pct },
-      { k: "vHeight", label: "Height", min: 0, max: 1, step: 0.001, fmt: pct },
+      { k: "vStrands", label: "Strands", min: 0, max: 1, step: 0.001, pro: true, fmt: (v) => `${strandCount(v)}` },
+      { k: "vGrain", label: "Grain", min: 0, max: 1, step: 0.001, pro: true, fmt: pct },
+      { k: "vSpeed", label: "Vibration", min: 0, max: 1, step: 0.001, pro: true, fmt: pct },
+      { k: "vTwist", label: "Twist", min: 0, max: 1, step: 0.001, pro: true, fmt: pct },
+      { k: "vTrail", label: "Trail", min: 0, max: 1, step: 0.001, pro: true, fmt: pct },
+      { k: "vWeight", label: "Line weight", min: 0, max: 1, step: 0.001, pro: true, fmt: pct },
+      { k: "vHeight", label: "Height", min: 0, max: 1, step: 0.001, pro: true, fmt: pct },
       { k: "theme", label: "Theme", keep: true, choices: THEMES, onChange: applyTheme },
       { k: "motion", label: "Motion", keep: true, choices: MOTIONS },
     ],
   },
   {
-    title: "Palette", note: "Applies to the colour themes.", swatch: true, rows: [
+    title: "Palette", pro: true, note: "Applies to the colour themes.", swatch: true, rows: [
       { k: "palHue", label: "Hue", min: 0, max: 360, step: 1, keep: true, fmt: (v) => `${Math.round(v)}°` },
       { k: "palSpan", label: "Span", min: -360, max: 360, step: 1, keep: true, fmt: (v) => `${Math.round(v)}°` },
       { k: "palSat", label: "Saturation", min: 0, max: 1, step: 0.001, keep: true, fmt: pct },
@@ -616,26 +616,53 @@ function buildSettings() {
   const presetSect = $("#presetSect");
   for (const sec of SECTIONS) {
     const el = document.createElement("div");
-    el.className = "sect";
+    el.className = sec.pro ? "sect pro" : "sect";
     el.innerHTML = `<h3><span class="roman"></span>${sec.title}</h3>${sec.note ? `<p class="note intro">${sec.note}</p>` : ""}${sec.swatch ? `<div class="swatch" id="paletteSwatch"></div>` : ""}`;
     for (const spec of sec.rows) {
       const changed = () => { spec.onChange?.(); sendSettings(!spec.keep); };
       if (spec.choices) {
         const row = choiceRow(spec.label, spec.choices, () => S[spec.k], (v) => { S[spec.k] = v; changed(); });
         settingChoices.push(row);
+        if (spec.pro) row.el.classList.add("pro");
         el.appendChild(row.el);
       } else {
         spec.reset = () => animateTo(spec.k, DEFAULTS[spec.k], 500, !spec.keep);
         const row = sliderRow(spec, () => S[spec.k], (v) => { S[spec.k] = v; syncDisplay(); changed(); });
         settingSliders.push(row);
+        if (spec.pro) row.el.classList.add("pro");
         el.appendChild(row.el);
       }
     }
     if (sec.actions) el.appendChild(actionLinks(sec.actions));
     body.insertBefore(el, presetSect);
   }
-  body.querySelectorAll(".sect .roman").forEach((el, i) => { el.textContent = `${ROMAN[i]}.`; });
+  numberSections();
 }
+
+/** Number the sections a mode shows: I, II, III… */
+function numberSections() {
+  [...$("#settingsBody").querySelectorAll(".sect")].filter((s) => getComputedStyle(s).display !== "none")
+    .forEach((s, i) => { const r = s.querySelector(".roman"); if (r) r.textContent = `${ROMAN[i]}.`; });
+}
+
+// ------------------------------------------------------------------ mode
+
+/** Simple shows noise, resonances and space; pro adds drums, rhythm, harmony and modulation. */
+function applyMode() {
+  const simple = S.mode === "simple";
+  document.body.classList.toggle("simple", simple);
+  $("#modeBtn").textContent = `mode: ${simple ? "simple" : "pro"}`;
+  if (simple) {
+    stopDrift();
+    if (isOpen("drums") || isOpen("mods")) showPanel(null);
+  }
+  numberSections();
+}
+$("#modeBtn").addEventListener("click", () => {
+  S.mode = S.mode === "simple" ? "pro" : "simple";
+  applyMode();
+  sendSettings(false);
+});
 
 function syncSettings() {
   for (const row of settingSliders) row.sync(D[row.spec.k] ?? S[row.spec.k]);
@@ -996,13 +1023,15 @@ function renderResonators() {
     });
     const note = el.querySelector(".res-note");
     for (const spec of RES_SLIDERS) {
-      el.appendChild(boundSlider(r, spec, spec.k === "root" ? (v) => { note.textContent = noteName(v); } : undefined));
+      const row = boundSlider(r, spec, spec.k === "root" ? (v) => { note.textContent = noteName(v); } : undefined);
+      if (!["mix", "root"].includes(spec.k)) row.classList.add("pro");
+      el.appendChild(row);
     }
     const chord = choiceRow("Chord", CHORD_CHOICES, () => r.chord, (v) => { r.chord = v; r.rise ??= 0.55; sendSettings(); renderResonators(); });
     chord.sync();
     el.appendChild(chord.el);
     if (r.chord === "shepard") el.appendChild(boundSlider(r, RISE));
-    else el.appendChild(boundChoices(r, "scale", "Scale", SCALE_CHOICES));
+    else { const sc = boundChoices(r, "scale", "Scale", SCALE_CHOICES); sc.classList.add("pro"); el.appendChild(sc); }
     list.appendChild(el);
   });
 }
@@ -1175,6 +1204,48 @@ function renderDrums() {
   });
 }
 
+// ------------------------------------------------------------------ harmony
+
+const HARMONY_CHOICES = [
+  ["off", "Still"], ["dune", "Dune"], ["2049", "2049"], ["lament", "Lament"],
+  ["phrygian", "Phrygian"], ["mediant", "Mediant"], ["drone", "Drone"], ["random", "Random"],
+];
+const CHORD_BEATS = [["4", "1 bar"], ["8", "2 bars"], ["16", "4 bars"], ["32", "8 bars"]];
+const PORTAMENTO = { k: "portamento", label: "Glide", min: 0, max: 8, step: 0.05, fmt: (v) => (v < 0.05 ? "none" : `${v.toFixed(1)} s`) };
+const QUALITY = { minor: "m", major: "", fifth: "5", sus: "sus", seventh: "7", cluster: "cl", octave: "8", unison: "", shepard: "" };
+// Dark keys read better in flats: Bb, not A#.
+const FLATS = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
+const pitchClass = (f) => FLATS[(((Math.round(12 * Math.log2(f / 440)) + 57) % 12) + 12) % 12];
+
+/** The progression as chord names, from the first resonance's root. */
+function progressionText() {
+  const root = S.resonators[0]?.root ?? 110;
+  return (S.progression || []).map((st) => pitchClass(root * Math.pow(2, st.shift / 12)) + (QUALITY[st.chord] ?? "")).join("  →  ");
+}
+
+function renderHarmony() {
+  const box = $("#harmonyRows");
+  box.innerHTML = "";
+  const named = HARMONY_CHOICES.some(([v]) => v === S.harmony) ? S.harmony : "";
+  const prog = choiceRow("Progression", HARMONY_CHOICES, () => named, (v) => { setProgression(S, v); sendSettings(); renderHarmony(); });
+  prog.sync();
+  box.appendChild(prog.el);
+  if (!S.progression?.length) return;
+  const line = document.createElement("p");
+  line.className = "chords";
+  line.textContent = progressionText();
+  box.appendChild(line);
+  box.appendChild(numberChoices(S, "chordBeats", "Each chord", CHORD_BEATS));
+  box.appendChild(boundSlider(S, PORTAMENTO));
+  const tempo = sliderRow(TEMPO, () => S.bpm, (v) => { S.bpm = v; sendSettings(); syncDrumSettings(); });
+  tempo.sync();
+  box.appendChild(tempo.el);
+  box.appendChild(actionLinks([
+    ["New progression", () => { setProgression(S, "random"); sendSettings(); renderHarmony(); }],
+    ["Vary progression", () => { S.progression = mutateProgression(S.progression); if (S.harmony !== "random") S.harmony = "custom"; sendSettings(); renderHarmony(); }],
+  ]));
+}
+
 // ------------------------------------------------------------------ displayed values
 
 /** Snap displayed values to the set ones for every key no modulator moves. */
@@ -1202,12 +1273,14 @@ function refreshAll(skipLists = false) {
   renderPresetName();
   syncSettings();
   applyTheme();
+  applyMode();
   renderExploreMenu();
   if (!skipLists) {
     renderPresetList();
     renderMods();
     renderResonators();
     renderDrums();
+    renderHarmony();
   }
   flagModulatedRows();
 }

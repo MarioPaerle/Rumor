@@ -86,7 +86,8 @@ const gauss = () => (rnd() + rnd() + rnd() - 1.5) / 0.5;
 /** A random but coherent sound: every module has a sensible range and a chance of being on. */
 function randomSound(choices = null) {
   const n = clone(S);
-  n.color = choices ? rnd() : chance(0.25) ? between(0, 0.4) : between(0.5, 1);
+  // The palette leans toward Dune and Blade Runner 2049: dark, low, wide, brassy, in vast rooms.
+  n.color = choices ? rnd() : chance(0.15) ? between(0, 0.4) : between(0.55, 1);
   // EQ: two or three soft hills and valleys rather than independent bands.
   const R = S.eqRange;
   const bumps = Array.from({ length: 2 + Math.floor(rnd() * 2) }, () => [between(0, 9), between(-1, 1) * R * 0.75, between(0.8, 2.2)]);
@@ -100,7 +101,7 @@ function randomSound(choices = null) {
   n.resonators = [];
   const count = choices?.resonances ?? (chance(0.65) ? (chance(0.35) ? 2 : 1) : 0);
   if (count) {
-    const base = 440 * Math.pow(2, Math.round(between(-33, -8)) / 12);
+    const base = 440 * Math.pow(2, Math.round(between(-38, -14)) / 12);
     const scale = chance(0.5) ? "free" : pick(["pentatonic", "major", "minor", "chromatic"]);
     for (let k = 0; k < count; k++) {
       n.resonators.push({
@@ -108,21 +109,21 @@ function randomSound(choices = null) {
         mix: count === 1 ? between(0.4, 0.95) : between(0.3, 0.7),
         root: base * (k ? pick([1.5, 2, 3, 4]) : 1),
         feedback: between(0.45, 0.95), bright: between(0.2, 0.85), detune: between(0, 0.5),
-        chord: chance(0.12) ? "shepard" : pick(["unison", "octave", "fifth", "fifth", "major", "minor", "sus", "seventh", "cluster"]),
+        chord: chance(0.12) ? "shepard" : pick(["octave", "fifth", "fifth", "minor", "minor", "minor", "sus", "sus", "cluster", "major", "seventh", "unison"]),
         rise: round2(pick([-1, 1, 1]) * between(0.3, 0.7)),
         scale,
       });
     }
   }
-  n.filterMode = choices?.filterMode ?? (chance(0.5) ? pick(["lp", "lp", "lp", "bp", "bp", "hp"]) : "off");
+  n.filterMode = choices?.filterMode ?? (chance(0.55) ? pick(["lp", "lp", "lp", "lp", "bp", "hp"]) : "off");
   n.filterFreq = logBetween(200, 6000);
   n.filterRes = between(0, 0.75);
-  n.distMode = choices?.distMode ?? (chance(0.4) ? pick(["soft", "soft", "hard", "fold", "fold", "crush"]) : "off");
-  n.distDrive = between(0.1, 0.65);
-  n.distTone = logBetween(2000, 20000);
+  n.distMode = choices?.distMode ?? (chance(0.55) ? pick(["soft", "soft", "soft", "fold", "fold", "hard", "crush"]) : "off");
+  n.distDrive = between(0.2, 0.6);
+  n.distTone = logBetween(1500, 9000);
   n.distMix = between(0.3, 0.9);
-  n.reverbMix = (choices?.reverb ?? !chance(0.25)) ? between(0.1, 0.65) : 0;
-  n.reverbSize = between(0.4, 0.95);
+  n.reverbMix = (choices?.reverb ?? !chance(0.12)) ? between(0.3, 0.75) : 0;
+  n.reverbSize = between(0.65, 0.98);
   n.reverbDamp = between(0.2, 0.8);
   n.reverbPredelay = between(0, 90);
   n.breathDepth = (choices?.breath ?? chance(0.4)) ? between(0.2, 0.7) : 0;
@@ -144,12 +145,15 @@ function randomSound(choices = null) {
   }
   // Drift keeps the drums it found: strokes don't glide.
   n.drums = choices || !allowed("drums") ? clone(S.drums || []) : randomDrums(n);
+  if (!choices && allowed("pitch")) randomHarmony(n);
   if (!allowed("resonances") || (choices && !allowed("pitch"))) n.resonators = clone(S.resonators);
   if (!allowed("modulation")) n.mods = clone(S.mods);
   else if (choices) n.mods = choices.modulation ? randomDriftMods(n) : [];
   else n.mods = randomGestures(n, n.filterMode !== "off", n.distMode !== "off");
   for (const k of KEEP) n[k] = S[k];
   if (choices) {
+    n.harmony = S.harmony;
+    n.progression = clone(S.progression || []);
     // Drift keeps the arcs it found.
     const arcs = S.mods.filter((m) => m.arc);
     n.mods = n.mods.slice(0, MAX_MODS - arcs.length);
@@ -159,7 +163,78 @@ function randomSound(choices = null) {
     n.transpose = 0;
     withArcs(n);
   }
+  if (S.mode === "simple") simplify(n);
   return n;
+}
+
+/** Simple mode: no drums, patterns, harmony or arcs; nothing the simple panels can't show. */
+function simplify(n) {
+  n.drums = [];
+  n.harmony = "off";
+  n.filterMode = "off";
+  n.distMode = "off";
+  n.mods = n.mods.filter((m) => !m.arc && !(m.sync > 0) && !m.target.startsWith("drum") && !m.target.startsWith("mod") && m.target !== "bpm");
+  n.mods.forEach((m, i) => { m.id = i + 1; });
+  return n;
+}
+
+// ------------------------------------------------------------------ harmony
+
+// Progressions in the dark, slow-moving vein of Dune and Blade Runner 2049:
+// [semitones above the root, chord] for each step.
+const PROGRESSIONS = {
+  dune: [[0, "minor"], [8, "major"], [0, "minor"], [1, "major"]], // i - bVI - i - bII
+  2049: [[0, "minor"], [8, "major"], [3, "major"], [10, "major"]], // i - bVI - bIII - bVII
+  lament: [[0, "minor"], [10, "major"], [8, "major"], [7, "major"]], // i - bVII - bVI - V
+  phrygian: [[0, "minor"], [1, "major"]], // i - bII
+  mediant: [[0, "minor"], [4, "minor"], [0, "minor"], [8, "minor"]], // chromatic mediants
+  drone: [[0, "fifth"], [5, "fifth"], [0, "fifth"], [10, "sus"]], // i - iv - i - bVII
+};
+// Moves away from the tonic, weighted toward the darker ones.
+const DARK_MOVES = [
+  [8, "major", 3], [10, "major", 3], [1, "major", 2], [5, "minor", 2], [3, "major", 2],
+  [4, "minor", 1.5], [8, "minor", 1.5], [7, "minor", 1], [10, "sus", 1], [0, "sus", 1],
+];
+const toSteps = (list) => list.map(([shift, chord]) => ({ shift, chord }));
+
+function darkMove(not) {
+  const pool = DARK_MOVES.filter(([s, c]) => !(not && s === not.shift && c === not.chord));
+  let x = rnd() * pool.reduce((a, m) => a + m[2], 0);
+  for (const [shift, chord, w] of pool) { x -= w; if (x <= 0) return { shift, chord }; }
+  return { shift: pool[0][0], chord: pool[0][1] };
+}
+
+/** A progression made up on the spot: it starts home, wanders to dark places, keeps coming back. */
+function randomProgression() {
+  const len = pick([2, 4, 4, 4, 8]);
+  const steps = [{ shift: 0, chord: chance(0.75) ? "minor" : "fifth" }];
+  for (let i = 1; i < len; i++) {
+    steps.push(i % 2 === 0 && chance(0.4) ? { ...steps[0] } : darkMove(steps[i - 1]));
+  }
+  return steps;
+}
+
+/** Vary a progression: one chord, never the first, moves somewhere else. */
+function mutateProgression(steps) {
+  const s = clone(steps);
+  if (s.length > 1) { const i = 1 + Math.floor(rnd() * (s.length - 1)); s[i] = darkMove(s[i]); }
+  return s;
+}
+
+function setProgression(n, name) {
+  n.harmony = name;
+  n.chordBeats ??= 16;
+  n.portamento ??= 1.5;
+  n.progression = name === "off" ? [] : name === "random" ? randomProgression() : toSteps(PROGRESSIONS[name]);
+}
+
+/** Explore: sometimes the resonances get a progression to move through. */
+function randomHarmony(n) {
+  if (!n.resonators.length || !chance(0.45)) { n.harmony = "off"; n.progression = []; return; }
+  setProgression(n, pick(["dune", "2049", "lament", "phrygian", "mediant", "drone", "random", "random"]));
+  n.chordBeats = pick([8, 16, 16, 32]);
+  n.portamento = round2(between(0.5, 4));
+  if (!n.drums?.length) n.bpm = Math.round(between(60, 100));
 }
 
 /** Small moves around the current sound. */
@@ -196,6 +271,10 @@ function nearbySound() {
       for (const key of ["mix", "feedback", "bright", "detune"]) r[key] = clamp(r[key] + gauss() * VARY, 0, 1);
       if (allowed("pitch") && !pitchHeld && chance(0.3)) r.root = clamp(r.root * Math.pow(2, pick([-7, -5, 5, 7]) / 12), 27.5, 880);
     }
+  }
+  if (allowed("pitch") && !pitchHeld && n.progression?.length && chance(0.2)) {
+    n.progression = mutateProgression(n.progression);
+    if (n.harmony !== "random") n.harmony = "custom";
   }
   if (allowed("drums")) {
     for (const d of n.drums || []) {
@@ -395,6 +474,7 @@ function morphTo(target, ms = 1500, remember = true) {
   for (const k of Object.keys(target)) if (typeof target[k] !== "number" && k !== "eq") S[k] = clone(target[k]);
   renderMods();
   renderDrums();
+  renderHarmony();
   refreshModFlags();
   const id = (morphId = {});
   tween(ms, easeInOut, (e) => {

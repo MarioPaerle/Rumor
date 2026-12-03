@@ -65,6 +65,16 @@ pub struct Settings {
     pub arcs: Vec<String>,
     /// Every resonance and drum, moved together, in semitones.
     pub transpose: f32,
+    /// simple | pro: simple has no drums, patterns or harmony (kept across presets).
+    pub mode: String,
+    /// off | the name of a progression | random | custom.
+    pub harmony: String,
+    /// The chords the resonances move through, in time with the tempo.
+    pub progression: Vec<HarmonyStep>,
+    /// How long each chord lasts, in beats.
+    pub chord_beats: f32,
+    /// Seconds the resonances take to glide from one chord to the next.
+    pub portamento: f32,
     // ----- palette of the colour themes (visual only, modulatable, kept across presets)
     pub pal_hue: f32,
     pub pal_span: f32,
@@ -91,6 +101,24 @@ impl Settings {
             decay: self.drum_hall_decay,
             damp: self.drum_hall_damp,
             predelay: self.drum_hall_predelay,
+        }
+    }
+}
+
+/// One chord of a progression: how far from the resonances' own root, and its quality.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HarmonyStep {
+    /// Semitones above the root.
+    pub shift: f32,
+    pub chord: Chord,
+}
+
+impl Default for HarmonyStep {
+    fn default() -> Self {
+        HarmonyStep {
+            shift: 0.0,
+            chord: Chord::Minor,
         }
     }
 }
@@ -348,6 +376,11 @@ impl Default for Settings {
             motion: "normal".into(),
             arcs: vec!["bpm".into(), "pitch".into()],
             transpose: 0.0,
+            mode: "pro".into(),
+            harmony: "off".into(),
+            progression: Vec::new(),
+            chord_beats: 16.0,
+            portamento: 1.5,
             pal_hue: 350.0,
             pal_span: 280.0,
             pal_sat: 0.88,
@@ -378,6 +411,13 @@ fn preset(name: &str, f: impl FnOnce(&mut Settings)) -> Preset {
         name: name.into(),
         settings: s,
     }
+}
+
+fn steps(chords: &[(f32, Chord)]) -> Vec<HarmonyStep> {
+    chords
+        .iter()
+        .map(|&(shift, chord)| HarmonyStep { shift, chord })
+        .collect()
 }
 
 pub fn builtin_presets() -> Vec<Preset> {
@@ -519,6 +559,95 @@ pub fn builtin_presets() -> Vec<Preset> {
                     ..Default::default()
                 },
             ];
+        }),
+        // Low brass-like drones in a vast space, moving i - bVI - i - bII.
+        preset("Desert", |s| {
+            s.color = 0.95;
+            s.eq = [3.0, 4.0, 3.0, 1.0, -1.0, -2.0, -3.0, -5.0, -8.0, -10.0];
+            s.resonators = vec![
+                Resonator {
+                    id: 1,
+                    mix: 0.85,
+                    root: 49.0,
+                    feedback: 0.9,
+                    bright: 0.45,
+                    detune: 0.25,
+                    chord: Chord::Minor,
+                    ..Default::default()
+                },
+                Resonator {
+                    id: 2,
+                    mix: 0.45,
+                    root: 98.0,
+                    feedback: 0.85,
+                    bright: 0.3,
+                    detune: 0.4,
+                    chord: Chord::Fifth,
+                    ..Default::default()
+                },
+            ];
+            s.filter_mode = FilterMode::Lp;
+            s.filter_freq = 900.0;
+            s.filter_res = 0.35;
+            s.dist_mode = DistMode::Soft;
+            s.dist_drive = 0.55;
+            s.dist_mix = 0.6;
+            s.dist_tone = 4000.0;
+            s.reverb_mix = 0.6;
+            s.reverb_size = 0.95;
+            s.reverb_damp = 0.55;
+            s.bpm = 66.0;
+            s.harmony = "dune".into();
+            s.progression = steps(&[
+                (0.0, Chord::Minor),
+                (8.0, Chord::Major),
+                (0.0, Chord::Minor),
+                (1.0, Chord::Major),
+            ]);
+            s.chord_beats = 16.0;
+            s.portamento = 2.5;
+            s.mods = vec![Modulator {
+                id: 1,
+                shape: Shape::Perlin,
+                target: "filterFreq".into(),
+                rate: 0.04,
+                depth: 0.25,
+                ..Default::default()
+            }];
+        }),
+        // Wide, sliding synth chords in rain, i - bVI - bIII - bVII.
+        preset("Neon rain", |s| {
+            s.color = 0.55;
+            s.eq = [1.0, 2.0, 1.0, 0.0, 0.0, 1.0, 2.0, 1.0, -1.0, -4.0];
+            s.width = 1.0;
+            s.resonators = vec![Resonator {
+                id: 1,
+                mix: 0.8,
+                root: 65.4,
+                feedback: 0.92,
+                bright: 0.55,
+                detune: 0.55,
+                chord: Chord::Minor,
+                ..Default::default()
+            }];
+            s.filter_mode = FilterMode::Lp;
+            s.filter_freq = 2200.0;
+            s.filter_res = 0.2;
+            s.reverb_mix = 0.7;
+            s.reverb_size = 0.98;
+            s.reverb_predelay = 60.0;
+            s.breath_depth = 0.25;
+            s.breath_rate = 0.06;
+            s.bpm = 72.0;
+            s.harmony = "2049".into();
+            s.progression = steps(&[
+                (0.0, Chord::Minor),
+                (8.0, Chord::Major),
+                (3.0, Chord::Major),
+                (10.0, Chord::Major),
+            ]);
+            s.chord_beats = 16.0;
+            s.portamento = 4.0;
         }),
         preset("Sleep", |s| {
             s.color = 1.0;

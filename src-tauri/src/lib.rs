@@ -89,6 +89,7 @@ impl App {
             let explore_off = std::mem::take(&mut s.explore_off);
             let motion = std::mem::take(&mut s.motion);
             let arcs = std::mem::take(&mut s.arcs);
+            let mode = std::mem::take(&mut s.mode);
             let pal = (
                 s.pal_hue,
                 s.pal_span,
@@ -104,6 +105,7 @@ impl App {
             s.explore_off = explore_off;
             s.motion = motion;
             s.arcs = arcs;
+            s.mode = mode;
             (
                 s.pal_hue,
                 s.pal_span,

@@ -24,8 +24,10 @@ The window is just a white page with the sound drawn across it. Every knob chang
 
 ## What's inside
 
+Under the wordmark, **mode: simple** keeps just the noise, the resonances and the space; **mode: pro** opens everything below.
+
 - **White ↔ pink noise**, a 10-band EQ, low and high cuts, stereo width, pan.
-- **Resonances**: up to four tuned resonators at once, each with its own chord and scale. This is where the drones come from. One kind is a **Shepard tone**: octaves that climb (or fall) forever, as fast or as slow as you like.
+- **Resonances**: up to four tuned resonators at once, each with its own chord and scale. This is where the drones come from. One kind is a **Shepard tone**: octaves that climb (or fall) forever, as fast or as slow as you like. A **harmony** can carry them through a progression of chords in time with the tempo, gliding from one to the next: dark, slow progressions in the vein of Dune and Blade Runner 2049, or one made up on the spot.
 - **A resonant filter** and **four kinds of distortion** (soft, hard, fold, bitcrush).
 - **Reverb**, a slow "breath" swell, fades and a sleep timer.
 - **Drums**: big ensemble drums, simulated rather than sampled. A struck skin, a few players who never quite agree, a cathedral-sized hall. Strike them by hand or give them a rhythm: a steady pulse, a heartbeat, a gallop, a march, one made up on the spot, or a **Risset rhythm**, the beat that keeps rushing forward without ever getting faster. Every setting, pitch included, can be moved by an LFO.

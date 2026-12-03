@@ -469,3 +469,10 @@ textarea {
 .row.steps .cells span.on { background: var(--ink); border-color: var(--ink); }
 .explore-menu .menu-head { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--faint); font-size: 9.5px; letter-spacing: .22em; text-transform: uppercase; color: var(--grey); }
 #vary[aria-pressed="true"] { border-bottom-color: var(--ink); }
+
+/* mode */
+.brand { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.1; margin-top: 4px; }
+.mode { font-size: 8.5px; letter-spacing: .14em; color: var(--grey); text-transform: lowercase; padding: 1px 0 0; }
+.mode:hover { color: var(--ink); }
+body.simple .pro { display: none !important; }
+.chords { font-size: 12px; font-weight: bold; letter-spacing: .02em; margin: 6px 0 10px; }

@@ -301,6 +301,8 @@ struct Engine {
     was_playing: bool,
     /// One Risset clock per drum that plays the endless accelerando.
     rissets: Vec<Risset>,
+    /// Semitones the harmony currently moves the resonances, gliding toward the chord's.
+    harm_shift: f32,
 }
 
 impl Engine {
@@ -354,6 +356,7 @@ impl Engine {
             beats: 0.0,
             was_playing: false,
             rissets: Vec::with_capacity(4),
+            harm_shift: 0.0,
             base: p.clone(),
             mods: Mods::new(),
             p,
@@ -491,17 +494,27 @@ impl Engine {
     /// Effective settings for this block: the base moved by the modulators.
     fn modulate(&mut self, frames: usize, changed: bool) {
         let active = !self.base.mods.is_empty();
-        if active || changed {
+        let harmonic = self.base.mode != "simple"
+            && self.base.harmony != "off"
+            && !self.base.progression.is_empty();
+        let refreshed = active || changed || harmonic || self.harm_shift != 0.0;
+        if refreshed {
             self.p.clone_from(&self.base);
         }
         if active {
             self.mods.beats = self.beats;
             self.mods.apply(&mut self.p, frames as f32 / self.sr);
         }
-        if (active || changed) && self.p.transpose != 0.0 {
+        if refreshed && self.p.transpose != 0.0 {
             let k = (self.p.transpose.clamp(-24.0, 24.0) / 12.0).exp2();
             self.p.resonators.iter_mut().for_each(|r| r.root *= k);
             self.p.drums.iter_mut().for_each(|d| d.pitch *= k);
+        }
+        if refreshed {
+            self.follow_harmony(harmonic, frames);
+        }
+        if self.p.mode == "simple" {
+            self.p.drums.clear();
         }
         if let Some(mut live) = self.meter.live.try_lock() {
             match (active, live.as_mut()) {
@@ -512,6 +525,42 @@ impl Engine {
         }
         for (a, v) in self.meter.mods.iter().zip(self.mods.values.iter()) {
             Meter::set(a, if active { *v } else { 0.0 });
+        }
+    }
+
+    /// The resonances move through the progression in time with the tempo, gliding
+    /// from chord to chord over the portamento.
+    fn follow_harmony(&mut self, on: bool, frames: usize) {
+        let mut target = 0.0;
+        let mut chord = None;
+        if on {
+            let prog = &self.p.progression;
+            let len = self.p.chord_beats.clamp(1.0, 64.0) as f64;
+            let i = ((self.beats / len).floor() as i64).rem_euclid(prog.len() as i64) as usize;
+            target = prog[i].shift.clamp(-24.0, 24.0);
+            chord = Some(prog[i].chord);
+        }
+        let tau = self.p.portamento.clamp(0.0, 20.0);
+        let dt = frames as f32 / self.sr;
+        self.harm_shift = if tau < 0.01 {
+            target
+        } else {
+            target + (self.harm_shift - target) * (-dt / tau).exp()
+        };
+        if (self.harm_shift - target).abs() < 1e-3 {
+            self.harm_shift = target;
+        }
+        if self.harm_shift == 0.0 && chord.is_none() {
+            return;
+        }
+        let k = (self.harm_shift / 12.0).exp2();
+        for r in self.p.resonators.iter_mut() {
+            r.root *= k;
+            if let Some(c) = chord {
+                if r.chord != Chord::Shepard {
+                    r.chord = c;
+                }
+            }
         }
     }
 
@@ -966,7 +1015,7 @@ pub fn start(shared: Arc<Shared>, meter: Arc<Meter>) {
 mod tests {
     use super::*;
     use crate::drum::Drum;
-    use crate::settings::{Chord, Resonator};
+    use crate::settings::{Chord, HarmonyStep, Resonator};
 
     const SR: f32 = 48000.0;
 
@@ -1102,6 +1151,78 @@ mod tests {
         );
         assert!(lo > 0.05 && hi / lo < 2.5, "level wanders: {lo}..{hi}");
         assert!(e.res[0].climb >= 0.0 && e.res[0].climb < 1.0);
+    }
+
+    #[test]
+    fn the_harmony_moves_the_resonances_through_the_progression_on_the_beat() {
+        // 120 BPM, a chord every 4 beats (2 s), no portamento: the root follows the shifts.
+        let s = Settings {
+            playing: true,
+            bpm: 120.0,
+            resonators: vec![Resonator {
+                root: 110.0,
+                ..Default::default()
+            }],
+            harmony: "custom".into(),
+            progression: vec![
+                HarmonyStep {
+                    shift: 0.0,
+                    chord: Chord::Minor,
+                },
+                HarmonyStep {
+                    shift: 8.0,
+                    chord: Chord::Major,
+                },
+            ],
+            chord_beats: 4.0,
+            portamento: 0.0,
+            ..Default::default()
+        };
+        let (mut e, shared) = engine(s);
+        let mut buf = vec![0.0f32; 480 * 2];
+        let mut seen = Vec::new();
+        for _ in 0..(SR as usize * 5 / 480) {
+            e.process(&mut buf, 2, &shared);
+            let r = &e.p.resonators[0];
+            let step = (r.root, r.chord);
+            if seen.last() != Some(&step) {
+                seen.push(step);
+            }
+        }
+        let up = 110.0 * (8.0f32 / 12.0).exp2();
+        assert!(seen.len() >= 3, "{seen:?}");
+        assert!((seen[0].0 - 110.0).abs() < 0.01 && seen[0].1 == Chord::Minor);
+        assert!(
+            (seen[1].0 - up).abs() < 0.05 && seen[1].1 == Chord::Major,
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn simple_mode_silences_drums_and_harmony() {
+        let s = Settings {
+            playing: true,
+            mode: "simple".into(),
+            drums: vec![Drum {
+                every: 1.0,
+                ..Drum::default()
+            }],
+            resonators: vec![Resonator {
+                root: 110.0,
+                ..Default::default()
+            }],
+            harmony: "custom".into(),
+            progression: vec![HarmonyStep {
+                shift: 5.0,
+                chord: Chord::Major,
+            }],
+            ..Default::default()
+        };
+        let (mut e, shared) = engine(s);
+        shared.hit(1);
+        peaks(&mut e, &shared, 2.0);
+        assert!(!e.drums.busy());
+        assert!((e.p.resonators[0].root - 110.0).abs() < 0.01);
     }
 
     #[test]
