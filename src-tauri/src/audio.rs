@@ -3,7 +3,7 @@
 use crate::drum::{Drums, Risset};
 use crate::dsp::{
     shape_fold, shape_hard, shape_soft, smooth_coef, soft_clip, Agc, Biquad, Coefs, CombVoice,
-    Crusher, Reverb, Source, Svf, EQ_FREQS,
+    Crusher, Reverb, Rng, Source, Svf, EQ_FREQS,
 };
 use crate::modulation::{Mods, MAX_MODS};
 use crate::settings::{Chord, DistMode, FilterMode, Resonator, Settings};
@@ -303,6 +303,10 @@ struct Engine {
     rissets: Vec<Risset>,
     /// Semitones the harmony currently moves the resonances, gliding toward the chord's.
     harm_shift: f32,
+    /// The chord being glided to, and the share of the set glide this change takes.
+    harm_target: f32,
+    harm_glide: f32,
+    harm_rng: Rng,
 }
 
 impl Engine {
@@ -357,6 +361,9 @@ impl Engine {
             was_playing: false,
             rissets: Vec::with_capacity(4),
             harm_shift: 0.0,
+            harm_target: 0.0,
+            harm_glide: 1.0,
+            harm_rng: Rng::new(0x51_7CC1_B727_220A),
             base: p.clone(),
             mods: Mods::new(),
             p,
@@ -540,7 +547,13 @@ impl Engine {
             target = prog[i].shift.clamp(-24.0, 24.0);
             chord = Some(prog[i].chord);
         }
-        let tau = self.p.portamento.clamp(0.0, 20.0);
+        if target != self.harm_target {
+            // Each change of chord draws its own glide: up to a hundred times shorter than the set one.
+            self.harm_target = target;
+            let u = (self.harm_rng.next() + 1.0) * 0.5;
+            self.harm_glide = (u * self.p.glide_spread.clamp(0.0, 1.0) * 0.01f32.ln()).exp();
+        }
+        let tau = self.p.portamento.clamp(0.0, 20.0) * self.harm_glide;
         let dt = frames as f32 / self.sr;
         self.harm_shift = if tau < 0.01 {
             target
@@ -1195,6 +1208,57 @@ mod tests {
         assert!(
             (seen[1].0 - up).abs() < 0.05 && seen[1].1 == Chord::Major,
             "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn each_change_of_chord_draws_its_own_glide() {
+        // A chord every 2 beats at 120 BPM; glides up to 0.4 s with full spread.
+        let s = Settings {
+            playing: true,
+            bpm: 120.0,
+            resonators: vec![Resonator {
+                root: 110.0,
+                ..Default::default()
+            }],
+            harmony: "custom".into(),
+            progression: vec![
+                HarmonyStep {
+                    shift: 0.0,
+                    chord: Chord::Minor,
+                },
+                HarmonyStep {
+                    shift: 12.0,
+                    chord: Chord::Minor,
+                },
+            ],
+            chord_beats: 2.0,
+            portamento: 0.4,
+            glide_spread: 1.0,
+            ..Default::default()
+        };
+        let (mut e, shared) = engine(s);
+        let mut buf = vec![0.0f32; 128 * 2];
+        let (mut times, mut since, mut target) = (Vec::new(), 0usize, 0.0f32);
+        for _ in 0..(SR as usize * 20 / 128) {
+            e.process(&mut buf, 2, &shared);
+            if e.harm_target != target {
+                target = e.harm_target;
+                since = 0;
+            }
+            since += 128;
+            if since > 0 && (e.harm_shift - target).abs() < 6.0 && since < usize::MAX / 2 {
+                times.push(since as f32 / SR);
+                since = usize::MAX / 2;
+            }
+        }
+        let (lo, hi) = (
+            times.iter().cloned().fold(9.0, f32::min),
+            times.iter().cloned().fold(0.0, f32::max),
+        );
+        assert!(
+            times.len() >= 15 && hi > lo * 4.0,
+            "glides all alike: {times:?}"
         );
     }
 

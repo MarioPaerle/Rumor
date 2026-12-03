@@ -73,8 +73,10 @@ pub struct Settings {
     pub progression: Vec<HarmonyStep>,
     /// How long each chord lasts, in beats.
     pub chord_beats: f32,
-    /// Seconds the resonances take to glide from one chord to the next.
+    /// Seconds the resonances take to glide from one chord to the next (the longest).
     pub portamento: f32,
+    /// How much each change's glide varies: 0 always the same, 1 anywhere down to almost a jump.
+    pub glide_spread: f32,
     // ----- palette of the colour themes (visual only, modulatable, kept across presets)
     pub pal_hue: f32,
     pub pal_span: f32,
@@ -381,6 +383,7 @@ impl Default for Settings {
             progression: Vec::new(),
             chord_beats: 16.0,
             portamento: 1.5,
+            glide_spread: 0.6,
             pal_hue: 350.0,
             pal_span: 280.0,
             pal_sat: 0.88,

@@ -1211,6 +1211,7 @@ const HARMONY_CHOICES = [
   ["phrygian", "Phrygian"], ["mediant", "Mediant"], ["drone", "Drone"], ["random", "Random"],
 ];
 const CHORD_BEATS = [["4", "1 bar"], ["8", "2 bars"], ["16", "4 bars"], ["32", "8 bars"]];
+const GLIDE_SPREAD = { k: "glideSpread", label: "Glide spread", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.01 ? "always the same" : pct(v)) };
 const PORTAMENTO = { k: "portamento", label: "Glide", min: 0, max: 8, step: 0.05, fmt: (v) => (v < 0.05 ? "none" : `${v.toFixed(1)} s`) };
 const QUALITY = { minor: "m", major: "", fifth: "5", sus: "sus", seventh: "7", cluster: "cl", octave: "8", unison: "", shepard: "" };
 // Dark keys read better in flats: Bb, not A#.
@@ -1237,6 +1238,7 @@ function renderHarmony() {
   box.appendChild(line);
   box.appendChild(numberChoices(S, "chordBeats", "Each chord", CHORD_BEATS));
   box.appendChild(boundSlider(S, PORTAMENTO));
+  box.appendChild(boundSlider(S, GLIDE_SPREAD));
   const tempo = sliderRow(TEMPO, () => S.bpm, (v) => { S.bpm = v; sendSettings(); syncDrumSettings(); });
   tempo.sync();
   box.appendChild(tempo.el);

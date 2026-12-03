@@ -225,6 +225,7 @@ function setProgression(n, name) {
   n.harmony = name;
   n.chordBeats ??= 16;
   n.portamento ??= 1.5;
+  n.glideSpread ??= 0.6;
   n.progression = name === "off" ? [] : name === "random" ? randomProgression() : toSteps(PROGRESSIONS[name]);
 }
 
@@ -233,7 +234,9 @@ function randomHarmony(n) {
   if (!n.resonators.length || !chance(0.45)) { n.harmony = "off"; n.progression = []; return; }
   setProgression(n, pick(["dune", "2049", "lament", "phrygian", "mediant", "drone", "random", "random"]));
   n.chordBeats = pick([8, 16, 16, 32]);
-  n.portamento = round2(between(0.5, 4));
+  // Glides from a near jump to a slow slide; each change of chord draws its own.
+  n.portamento = round2(logBetween(0.03, 3));
+  n.glideSpread = round2(rnd());
   if (!n.drums?.length) n.bpm = Math.round(between(60, 100));
 }
 
@@ -271,6 +274,10 @@ function nearbySound() {
       for (const key of ["mix", "feedback", "bright", "detune"]) r[key] = clamp(r[key] + gauss() * VARY, 0, 1);
       if (allowed("pitch") && !pitchHeld && chance(0.3)) r.root = clamp(r.root * Math.pow(2, pick([-7, -5, 5, 7]) / 12), 27.5, 880);
     }
+  }
+  if (n.progression?.length) {
+    n.portamento = clamp(n.portamento * Math.pow(2, gauss() * 0.7), 0.02, 8);
+    n.glideSpread = clamp(n.glideSpread + gauss() * VARY, 0, 1);
   }
   if (allowed("pitch") && !pitchHeld && n.progression?.length && chance(0.2)) {
     n.progression = mutateProgression(n.progression);
