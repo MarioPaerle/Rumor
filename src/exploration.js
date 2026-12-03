@@ -275,6 +275,8 @@ function driftChoices() {
   return choices;
 }
 
+const isToneTarget = (target) => target === "eq" || TONE_KEYS.includes(target);
+
 function randomDriftMods(sound) {
   const targets = ["eq", ...Object.keys(TARGETS)].filter((key) => {
     const group = groupOf(key);
@@ -299,7 +301,7 @@ function randomDriftMods(sound) {
       id: mods.length + 1, on: true, target,
       shape: pick(["sine", "triangle", "square", "saw", "smooth", "steps", "perlin"]),
       rate: logBetween(0.02, allowed("fast") && chance(0.25) ? 5 : 0.6),
-      depth: target.endsWith(".root") ? between(0.02, 0.12) : between(0.05, 0.3),
+      depth: target.endsWith(".root") ? between(0.003, 0.015) : isToneTarget(target) ? between(0.02, 0.1) : between(0.05, 0.3),
       polarity: target === "volume" ? "down" : "both",
       phase: rnd(), seed: Math.floor(rnd() * 0x100000000),
     });
@@ -332,16 +334,57 @@ function toggleDrift() {
 function beginDriftTransition() {
   if (!drift.choices.length) drift.choices = driftChoices();
   const from = clone(S);
-  const to = randomSound(drift.choices.pop());
+  const to = randomSound(nearestChoice(from));
+  gentleStep(from, to);
   if (isColourTheme() && allowed("picture")) randomPalette(to);
   return {
     from, to, elapsed: 0, duration: Number($("#driftInterval").value) * 1000,
     keys: Object.keys(to).filter((key) => typeof to[key] === "number" && !KEEP.includes(key) && from[key] !== to[key]),
-    resonators: JSON.stringify(from.resonators) !== JSON.stringify(to.resonators),
+    resonators: resonatorVoicing(from) !== resonatorVoicing(to),
     mods: JSON.stringify(from.mods) !== JSON.stringify(to.mods),
     swapped: false,
   };
 }
+
+// Drift wanders rather than jumps. Each step takes the next combination that
+// differs least from the current one, moves only part of the way toward the new
+// tone, and keeps the resonances on their notes most of the time.
+const DRIFT_TONE = 0.3; // share of the way toward a new tone per step
+const PITCH_MOVE = 0.15; // chance a step moves the resonances by a fourth or a fifth
+const TONE_KEYS = ["color", "eqQ", "lowCut", "highCut", "filterFreq", "filterRes", "distTone"];
+const GLIDING_RES_KEYS = ["mix", "feedback", "bright", "detune"];
+
+function nearestChoice(from) {
+  const now = {
+    filterMode: from.filterMode, distMode: from.distMode, resonances: from.resonators.length,
+    reverb: from.reverbMix > 0, breath: from.breathDepth > 0, modulation: from.mods.length > 0,
+  };
+  const distance = (c) => Object.keys(c).reduce((d, k) => d + (k === "resonances" ? Math.abs(c[k] - now[k]) : c[k] !== now[k]), 0);
+  let best = 0;
+  drift.choices.forEach((c, i) => { if (distance(c) < distance(drift.choices[best])) best = i; });
+  return drift.choices.splice(best, 1)[0];
+}
+
+function gentleStep(from, to) {
+  for (const k of TONE_KEYS) {
+    const a = from[k], b = to[k];
+    to[k] = LOG_KEYS.has(k) && a > 0 && b > 0 ? Math.exp(lerp(Math.log(a), Math.log(b), DRIFT_TONE)) : lerp(a, b, DRIFT_TONE);
+  }
+  to.eq = from.eq.map((a, i) => Math.round(lerp(a, to.eq[i], DRIFT_TONE) * 10) / 10);
+  if (!from.resonators.length || !to.resonators.length || !allowed("pitch") || !allowed("resonances")) return;
+  const first = from.resonators[0];
+  let shift = chance(PITCH_MOVE) ? 2 ** (pick([-7, -5, 5, 7]) / 12) : 1;
+  if (first.root * shift < 27.5 || first.root * shift > 880) shift = 1 / shift;
+  to.resonators.forEach((r, k) => {
+    const old = from.resonators[k];
+    r.root = (old ? old.root : first.root * pick([1.5, 2])) * shift;
+    r.scale = first.scale;
+    if (shift === 1) r.chord = old ? old.chord : first.chord;
+  });
+}
+
+/** What makes resonators sound like different notes; the rest can glide. */
+const resonatorVoicing = (s) => JSON.stringify(s.resonators.map(({ id, on, root, chord, scale }) => [id, on, root, chord, scale]));
 
 function tickDrift() {
   const now = performance.now();
@@ -388,6 +431,11 @@ function applyDriftTransition(move, progress) {
     : 1 - easeInOut(clamp(progress / 0.45, 0, 1));
   const source = incoming ? to : from;
   if (from.distMode !== to.distMode) S.distMix = source.distMix * fade;
+  if (!move.resonators) {
+    S.resonators.forEach((r, i) => {
+      for (const k of GLIDING_RES_KEYS) r[k] = lerp(from.resonators[i][k], to.resonators[i][k], e);
+    });
+  }
   const swap = incoming && !move.swapped;
   if (swap) move.swapped = true;
   for (const [key, amount] of [["resonators", "mix"], ["mods", "depth"]]) {
