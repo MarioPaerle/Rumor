@@ -120,7 +120,7 @@ impl Default for Resonator {
             detune: 0.15,
             chord: Chord::Fifth,
             scale: Scale::Free,
-            rise: 0.4,
+            rise: 0.55,
         }
     }
 }

@@ -84,7 +84,7 @@ impl Default for Drum {
             pattern: "pulse".into(),
             steps: Vec::new(),
             step_beats: 0.25,
-            risset_bars: 4.0,
+            risset_bars: 16.0,
             risset_dir: 1.0,
         }
     }

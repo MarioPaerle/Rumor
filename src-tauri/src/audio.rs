@@ -206,8 +206,8 @@ impl ResState {
     fn shepard(&mut self, rp: &Resonator, sr: f32, dt: f32, glide: f32) {
         let rise = rp.rise.clamp(-1.0, 1.0);
         if rise.abs() > 0.01 {
-            // From one octave a minute up to one every three seconds.
-            let period = 3.0 * 20f32.powf(1.0 - rise.abs());
+            // From one octave every four minutes up to one every six seconds.
+            let period = 6.0 * 40f32.powf(1.0 - rise.abs());
             self.climb += rise.signum() * dt / period;
         }
         if self.voices != MAX_VOICES {

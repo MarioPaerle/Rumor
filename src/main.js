@@ -963,9 +963,10 @@ const CHORD_CHOICES = [["unison", "Unison"], ["octave", "Octave"], ["fifth", "Fi
 // Shepard tone: how fast the endless climb (or fall) goes.
 const RISE = {
   k: "rise", label: "Rise", min: -1, max: 1, step: 0.001,
-  fmt: (v) => (Math.abs(v) < 0.01 ? "still" : `${v > 0 ? "↑" : "↓"} ${Math.round(3 * Math.pow(20, 1 - Math.abs(v)))} s/oct`),
+  fmt: (v) => (Math.abs(v) < 0.01 ? "still" : `${v > 0 ? "↑" : "↓"} ${octaveTime(6 * Math.pow(40, 1 - Math.abs(v)))}`),
 };
 const RES_TARGETS = [...RES_SLIDERS, { k: "rise", label: "Shepard rise" }];
+function octaveTime(s) { return s < 90 ? `${Math.round(s)} s/oct` : `${(s / 60).toFixed(1)} min/oct`; }
 const SCALE_CHOICES = [["free", "Free"], ["chromatic", "Chromatic"], ["pentatonic", "Pentatonic"], ["major", "Major"], ["minor", "Minor"]];
 
 function addResonator() {
@@ -994,7 +995,7 @@ function renderResonators() {
     for (const spec of RES_SLIDERS) {
       el.appendChild(boundSlider(r, spec, spec.k === "root" ? (v) => { note.textContent = noteName(v); } : undefined));
     }
-    const chord = choiceRow("Chord", CHORD_CHOICES, () => r.chord, (v) => { r.chord = v; r.rise ??= 0.4; sendSettings(); renderResonators(); });
+    const chord = choiceRow("Chord", CHORD_CHOICES, () => r.chord, (v) => { r.chord = v; r.rise ??= 0.55; sendSettings(); renderResonators(); });
     chord.sync();
     el.appendChild(chord.el);
     if (r.chord === "shepard") el.appendChild(boundSlider(r, RISE));
@@ -1012,13 +1013,14 @@ const MAX_DRUMS = 4;
 const DRUM_DEFAULTS = {
   on: true, pitch: 40, bend: 0.2, bendTime: 0.05, decay: 3.6, tone: 0.3, damping: 0.35, hardness: 0.4, strike: 0.5,
   slap: 0.45, body: 0.5, bass: 0.5, drive: 0.45, level: 0.8, pan: 0, ensemble: 6, loose: 0.35, spread: 0.75, send: 0.75,
-  every: 0, pattern: "hand", steps: [], stepBeats: 0.25, rissetBars: 4, rissetDir: 1,
+  every: 0, pattern: "hand", steps: [], stepBeats: 0.25, rissetBars: 16, rissetDir: 1,
 };
 const PATTERN_CHOICES = [
   ["hand", "By hand"], ["pulse", "Pulse"], ["heartbeat", "Heartbeat"], ["gallop", "Gallop"], ["tresillo", "Tresillo"],
   ["march", "March"], ["ostinato", "Ostinato"], ["random", "Random"], ["risset", "Risset"],
 ];
-const RISSET_BARS = [["1", "1 bar"], ["2", "2 bars"], ["4", "4 bars"], ["8", "8 bars"], ["16", "16 bars"]];
+// Risset rhythm: how many bars the tempo takes to double (or halve). Fewer bars, faster rush.
+const RISSET_SPEED = { k: "rissetBars", label: "Speed", min: 2, max: 64, log: true, invert: true, fmt: (v) => `${Math.round(v)} bars` };
 
 function setPattern(d, name) {
   d.pattern = name;
@@ -1026,6 +1028,7 @@ function setPattern(d, name) {
   else if (STEP_PATTERNS[name]) d.steps = STEP_PATTERNS[name].slice();
   else d.steps = [];
   if (name === "pulse" && !d.every) d.every = 2;
+  if (name === "risset") { d.rissetBars ||= 16; d.rissetDir ||= 1; }
   sendSettings();
   renderDrums();
 }
@@ -1065,7 +1068,7 @@ const DRUM_SLIDERS = [
   { k: "send", label: "Hall", min: 0, max: 1, step: 0.001, fmt: orOff("dry") },
   { k: "level", label: "Level", min: 0, max: 1, step: 0.001, fmt: orOff("off") },
 ];
-const DRUM_TARGETS = [{ k: "pitch", label: "Pitch" }, ...DRUM_SLIDERS];
+const DRUM_TARGETS = [{ k: "pitch", label: "Pitch" }, ...DRUM_SLIDERS, { k: "rissetBars", label: "Risset speed" }];
 const HALL_SLIDERS = [
   { k: "drumHallMix", label: "Mix", min: 0, max: 1, step: 0.001, fmt: orOff("off") },
   { k: "drumHallSize", label: "Size", min: 0, max: 1, step: 0.001, fmt: pct },
@@ -1154,7 +1157,7 @@ function renderDrums() {
     el.appendChild(pat.el);
     if (d.pattern === "pulse") el.appendChild(numberChoices(d, "every", "Every", EVERY_CHOICES.slice(1)));
     if (d.pattern === "risset") {
-      el.appendChild(numberChoices(d, "rissetBars", "Doubling", RISSET_BARS));
+      el.appendChild(boundSlider(d, RISSET_SPEED));
       el.appendChild(numberChoices(d, "rissetDir", "Direction", [["1", "Ever faster"], ["-1", "Ever slower"]]));
     }
     if (d.steps?.length) {

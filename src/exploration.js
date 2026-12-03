@@ -69,7 +69,7 @@ function randomSound(choices = null) {
         root: base * (k ? pick([1.5, 2, 3, 4]) : 1),
         feedback: between(0.45, 0.95), bright: between(0.2, 0.85), detune: between(0, 0.5),
         chord: chance(0.12) ? "shepard" : pick(["unison", "octave", "fifth", "fifth", "major", "minor", "sus", "seventh", "cluster"]),
-        rise: round2(pick([-1, 1, 1]) * between(0.25, 0.85)),
+        rise: round2(pick([-1, 1, 1]) * between(0.3, 0.7)),
         scale,
       });
     }
@@ -152,7 +152,7 @@ function nearbySound() {
         d.steps = mutateSteps(d.steps);
         if (d.pattern !== "random") d.pattern = "custom";
       }
-      if (d.pattern === "risset" && chance(0.3)) d.rissetBars = pick([2, 4, 8]);
+      if (d.pattern === "risset") d.rissetBars = clamp(d.rissetBars * Math.pow(2, gauss() * 0.4), 2, 64);
       if (allowed("pitch")) d.pitch = clamp(d.pitch * Math.pow(2, gauss() * 2 / 12), 20, 160);
     }
   }
@@ -210,7 +210,7 @@ function randomPattern(k) {
     ? pick(["pulse", "pulse", "heartbeat", "march", "ostinato", "tresillo", "random", "random", "risset"])
     : pick(["random", "random", "gallop", "tresillo", "pulse", "heartbeat"]);
   if (pick1 === "pulse") return { pattern: "pulse", steps: [], every: k === 0 ? pick([2, 4, 4, 8]) : pick([1, 2, 0.5]) };
-  if (pick1 === "risset") return { pattern: "risset", steps: [], rissetBars: pick([2, 4, 4, 8]), rissetDir: chance(0.75) ? 1 : -1 };
+  if (pick1 === "risset") return { pattern: "risset", steps: [], rissetBars: Math.round(logBetween(8, 32)), rissetDir: chance(0.75) ? 1 : -1 };
   if (pick1 === "random") return { pattern: "random", steps: randomSteps() };
   return { pattern: pick1, steps: STEP_PATTERNS[pick1].slice() };
 }

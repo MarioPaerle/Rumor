@@ -126,6 +126,7 @@ fn drum_param<'a>(d: &'a mut Drum, param: &str) -> Option<(&'a mut f32, Range)> 
         "loose" => (&mut d.loose, UNIT),
         "spread" => (&mut d.spread, UNIT),
         "send" => (&mut d.send, UNIT),
+        "rissetBars" => (&mut d.risset_bars, log(2.0, 64.0)),
         _ => return None,
     })
 }
