@@ -104,6 +104,8 @@ pub struct Resonator {
     pub detune: f32,
     pub chord: Chord,
     pub scale: Scale,
+    /// Shepard tone: −1 falls fast .. 0 still .. 1 rises fast.
+    pub rise: f32,
 }
 
 impl Default for Resonator {
@@ -118,6 +120,7 @@ impl Default for Resonator {
             detune: 0.15,
             chord: Chord::Fifth,
             scale: Scale::Free,
+            rise: 0.4,
         }
     }
 }
@@ -133,6 +136,8 @@ pub enum Chord {
     Sus,
     Seventh,
     Cluster,
+    /// Octaves gliding without end: the Shepard tone.
+    Shepard,
 }
 
 impl Chord {
@@ -147,6 +152,7 @@ impl Chord {
             Chord::Sus => [0.0, 5.0, 7.0, 12.0],
             Chord::Seventh => [0.0, 4.0, 7.0, 10.0],
             Chord::Cluster => [0.0, 1.0, 2.0, 3.0],
+            Chord::Shepard => [0.0, 12.0, 24.0, 36.0],
         }
     }
 }

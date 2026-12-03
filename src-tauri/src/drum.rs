@@ -43,8 +43,18 @@ pub struct Drum {
     pub spread: f32,
     /// Send to the drum hall, 0..1.
     pub send: f32,
-    /// Hit every N beats, 0 = only when struck by hand.
+    /// Hit every N beats, 0 = only when struck by hand (the `pulse` pattern).
     pub every: f32,
+    /// hand | pulse | risset | the name of a step pattern (heartbeat, random, custom…).
+    pub pattern: String,
+    /// Step pattern: the strength of each step, 0 = rest.
+    pub steps: Vec<f32>,
+    /// Length of one step, in beats (0.25 = a sixteenth).
+    pub step_beats: f32,
+    /// Risset rhythm: bars for the tempo to double (or halve).
+    pub risset_bars: f32,
+    /// Risset rhythm: 1 = ever faster, −1 = ever slower.
+    pub risset_dir: f32,
 }
 
 impl Default for Drum {
@@ -71,6 +81,11 @@ impl Default for Drum {
             spread: 0.75,
             send: 0.75,
             every: 0.0,
+            pattern: "pulse".into(),
+            steps: Vec::new(),
+            step_beats: 0.25,
+            risset_bars: 4.0,
+            risset_dir: 1.0,
         }
     }
 }
@@ -692,6 +707,66 @@ impl Drums {
     }
 }
 
+// ---------------------------------------------------------------- Risset rhythm
+
+/// Layers of a Risset rhythm: pulses an octave of tempo apart.
+const RISSET_LAYERS: usize = 4;
+
+/// The endless accelerando (or ritardando): every layer speeds up by a factor of two
+/// over `risset_bars`; the fastest fades out as a new slowest fades in, half its speed,
+/// on every other of its beats. The ear hears one beat that never stops rushing.
+pub struct Risset {
+    pub id: u32,
+    /// Where the tempo is inside its doubling, 0..1.
+    phi: f64,
+    /// Beats counted by each layer.
+    count: [f64; RISSET_LAYERS],
+}
+
+impl Risset {
+    pub fn new(id: u32) -> Self {
+        Risset {
+            id,
+            phi: 0.0,
+            count: [0.0; RISSET_LAYERS],
+        }
+    }
+
+    /// Advance by one sample; strikes `d` (through `strike`) when a layer reaches a beat.
+    #[inline]
+    pub fn advance(&mut self, d: &Drum, bps: f64, sr: f64, mut strike: impl FnMut(&Drum, f32)) {
+        let dir = if d.risset_dir < 0.0 { -1.0 } else { 1.0 };
+        let bars = d.risset_bars.clamp(0.5, 64.0) as f64;
+        // Layer 0 plays whole bars; each layer above, twice as often.
+        let base = bps / 4.0 * self.phi.exp2();
+        // Layers meet on shared beats: those make one stronger stroke, not two.
+        let mut v = 0.0f32;
+        for (i, c) in self.count.iter_mut().enumerate() {
+            let before = *c;
+            *c += base * (1u32 << i) as f64 / sr;
+            if c.floor() > before.floor() {
+                // A bell over the layers: the edges are silent, so layers come and go unheard.
+                let x = (i as f64 + self.phi) / RISSET_LAYERS as f64;
+                v += (std::f64::consts::PI * x).sin().powi(2) as f32;
+            }
+        }
+        if v > 0.03 {
+            strike(d, v.min(1.0));
+        }
+        self.phi += dir * bps / (4.0 * bars) / sr;
+        if self.phi >= 1.0 {
+            // Every layer now runs at the speed of the one above it: shift them down.
+            self.phi -= 1.0;
+            self.count.rotate_right(1);
+            self.count[0] = self.count[1] / 2.0;
+        } else if self.phi < 0.0 {
+            self.phi += 1.0;
+            self.count.rotate_left(1);
+            self.count[RISSET_LAYERS - 1] = self.count[RISSET_LAYERS - 2] * 2.0;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- the hall
 
 /// Eight delay lines in ms at the smallest size, mutually prime in samples.
@@ -904,6 +979,48 @@ mod tests {
         };
         assert!((gain(30.0) - 15.0).abs() < 1.5, "30 Hz {}", gain(30.0));
         assert!(gain(2000.0).abs() < 0.5, "2 kHz {}", gain(2000.0));
+    }
+
+    /// Strokes per bar of a Risset drum over `bars` bars at 120 BPM.
+    fn risset_bars(dir: f32, bars: usize) -> Vec<usize> {
+        let d = Drum {
+            pattern: "risset".into(),
+            risset_bars: 2.0,
+            risset_dir: dir,
+            ..Drum::default()
+        };
+        let mut r = Risset::new(1);
+        let sr = 8000.0;
+        let per_bar = (sr * 2.0) as usize; // 4 beats at 2 beats a second
+        let mut counts = vec![0; bars];
+        let mut strokes = Vec::new();
+        for n in 0..per_bar * bars {
+            r.advance(&d, 2.0, sr, |_, v| {
+                assert!(v > 0.0 && v <= 1.0);
+                strokes.push(n);
+                counts[n / per_bar] += 1;
+            });
+        }
+        // No two strokes closer than a 32nd at the fastest layer's top speed.
+        assert!(
+            strokes.windows(2).all(|w| w[1] - w[0] > 400),
+            "strokes too close"
+        );
+        counts
+    }
+
+    #[test]
+    fn risset_rhythm_rushes_forever_without_getting_denser() {
+        // The tempo doubles every 2 bars, yet each bar holds about as many strokes:
+        // the fastest layer leaves as the slowest arrives.
+        for dir in [1.0, -1.0] {
+            let counts = risset_bars(dir, 24);
+            let (lo, hi) = (
+                counts[4..].iter().min().unwrap(),
+                counts[4..].iter().max().unwrap(),
+            );
+            assert!(*lo >= 6 && *hi <= 26, "{dir}: {counts:?}");
+        }
     }
 
     #[test]

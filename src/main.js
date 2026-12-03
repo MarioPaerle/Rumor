@@ -841,7 +841,7 @@ function targetOptions(selected, self) {
   const bands = [["eq", "All bands"], ...BANDS.map((f, i) => [`eq${i}`, `Band ${ROMAN[i]} · ${f >= 1000 ? `${f / 1000} kHz` : `${Math.round(f)} Hz`}`])];
   const order = [["Sound", groups.Sound], ["Equaliser", [...bands, ...groups.Equaliser]], ["Filter", groups.Filter], ["Distortion", groups.Distortion], ["Space", groups.Space], ["Picture", groups.Picture], ["Palette", groups.Palette]];
   if (S.resonators.length) {
-    order.splice(2, 0, ["Resonances", S.resonators.flatMap((r, j) => RES_SLIDERS.map(({ k, label }) => [`res${r.id}.${k}`, `R${j + 1} · ${label}`]))]);
+    order.splice(2, 0, ["Resonances", S.resonators.flatMap((r, j) => RES_TARGETS.map(({ k, label }) => [`res${r.id}.${k}`, `R${j + 1} · ${label}`]))]);
   }
   if (S.drums?.length) {
     order.push(["Drums", [
@@ -959,7 +959,13 @@ const RES_SLIDERS = [
   { k: "bright", label: "Brightness", min: 0, max: 1, step: 0.001, fmt: pct },
   { k: "detune", label: "Detune", min: 0, max: 1, step: 0.001, fmt: pct },
 ];
-const CHORD_CHOICES = [["unison", "Unison"], ["octave", "Octave"], ["fifth", "Fifth"], ["major", "Major"], ["minor", "Minor"], ["sus", "Sus"], ["seventh", "7th"], ["cluster", "Cluster"]];
+const CHORD_CHOICES = [["unison", "Unison"], ["octave", "Octave"], ["fifth", "Fifth"], ["major", "Major"], ["minor", "Minor"], ["sus", "Sus"], ["seventh", "7th"], ["cluster", "Cluster"], ["shepard", "Shepard"]];
+// Shepard tone: how fast the endless climb (or fall) goes.
+const RISE = {
+  k: "rise", label: "Rise", min: -1, max: 1, step: 0.001,
+  fmt: (v) => (Math.abs(v) < 0.01 ? "still" : `${v > 0 ? "↑" : "↓"} ${Math.round(3 * Math.pow(20, 1 - Math.abs(v)))} s/oct`),
+};
+const RES_TARGETS = [...RES_SLIDERS, { k: "rise", label: "Shepard rise" }];
 const SCALE_CHOICES = [["free", "Free"], ["chromatic", "Chromatic"], ["pentatonic", "Pentatonic"], ["major", "Major"], ["minor", "Minor"]];
 
 function addResonator() {
@@ -988,8 +994,11 @@ function renderResonators() {
     for (const spec of RES_SLIDERS) {
       el.appendChild(boundSlider(r, spec, spec.k === "root" ? (v) => { note.textContent = noteName(v); } : undefined));
     }
-    el.appendChild(boundChoices(r, "chord", "Chord", CHORD_CHOICES));
-    el.appendChild(boundChoices(r, "scale", "Scale", SCALE_CHOICES));
+    const chord = choiceRow("Chord", CHORD_CHOICES, () => r.chord, (v) => { r.chord = v; r.rise ??= 0.4; sendSettings(); renderResonators(); });
+    chord.sync();
+    el.appendChild(chord.el);
+    if (r.chord === "shepard") el.appendChild(boundSlider(r, RISE));
+    else el.appendChild(boundChoices(r, "scale", "Scale", SCALE_CHOICES));
     list.appendChild(el);
   });
 }
@@ -1002,8 +1011,39 @@ const MAX_DRUMS = 4;
 // Mirrors the engine's defaults (drum.rs): deep, long and in a big hall.
 const DRUM_DEFAULTS = {
   on: true, pitch: 40, bend: 0.2, bendTime: 0.05, decay: 3.6, tone: 0.3, damping: 0.35, hardness: 0.4, strike: 0.5,
-  slap: 0.45, body: 0.5, bass: 0.5, drive: 0.45, level: 0.8, pan: 0, ensemble: 6, loose: 0.35, spread: 0.75, send: 0.75, every: 0,
+  slap: 0.45, body: 0.5, bass: 0.5, drive: 0.45, level: 0.8, pan: 0, ensemble: 6, loose: 0.35, spread: 0.75, send: 0.75,
+  every: 0, pattern: "hand", steps: [], stepBeats: 0.25, rissetBars: 4, rissetDir: 1,
 };
+const PATTERN_CHOICES = [
+  ["hand", "By hand"], ["pulse", "Pulse"], ["heartbeat", "Heartbeat"], ["gallop", "Gallop"], ["tresillo", "Tresillo"],
+  ["march", "March"], ["ostinato", "Ostinato"], ["random", "Random"], ["risset", "Risset"],
+];
+const RISSET_BARS = [["1", "1 bar"], ["2", "2 bars"], ["4", "4 bars"], ["8", "8 bars"], ["16", "16 bars"]];
+
+function setPattern(d, name) {
+  d.pattern = name;
+  if (name === "random") d.steps = randomSteps();
+  else if (STEP_PATTERNS[name]) d.steps = STEP_PATTERNS[name].slice();
+  else d.steps = [];
+  if (name === "pulse" && !d.every) d.every = 2;
+  sendSettings();
+  renderDrums();
+}
+
+/** The steps of a pattern as a row of cells: a dot's size is its strength; click to switch it. */
+function stepStrip(d) {
+  const el = document.createElement("div");
+  el.className = "row steps";
+  el.innerHTML = `<label>Steps</label><div class="cells">${d.steps.map((v, i) => `<button data-i="${i}" class="${i % 4 === 0 ? "beat" : ""}" title="Step ${i + 1}"><span style="transform:scale(${v ? 0.45 + 0.55 * v : 0.18})" class="${v ? "on" : ""}"></span></button>`).join("")}</div>`;
+  el.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    const i = +b.dataset.i;
+    d.steps[i] = d.steps[i] ? 0 : 0.8;
+    if (d.pattern !== "random") d.pattern = "custom";
+    sendSettings();
+    renderDrums();
+  }));
+  return el;
+}
 const PITCH_MIN = 20, PITCH_MAX = 160;
 const secs = (v) => (v < 1 ? `${Math.round(v * 1000)} ms` : `${v.toFixed(1)} s`);
 const DRUM_SLIDERS = [
@@ -1106,7 +1146,24 @@ function renderDrums() {
     show();
     el.appendChild(pitchWrap);
 
-    el.appendChild(numberChoices(d, "every", "Plays", EVERY_CHOICES));
+    // Drums made before patterns existed: a pulse if they kept time, else by hand.
+    if (!d.pattern) d.pattern = d.every > 0 ? "pulse" : "hand";
+    const named = PATTERN_CHOICES.some(([v]) => v === d.pattern) ? d.pattern : "";
+    const pat = choiceRow("Pattern", PATTERN_CHOICES, () => named, (v) => setPattern(d, v));
+    pat.sync();
+    el.appendChild(pat.el);
+    if (d.pattern === "pulse") el.appendChild(numberChoices(d, "every", "Every", EVERY_CHOICES.slice(1)));
+    if (d.pattern === "risset") {
+      el.appendChild(numberChoices(d, "rissetBars", "Doubling", RISSET_BARS));
+      el.appendChild(numberChoices(d, "rissetDir", "Direction", [["1", "Ever faster"], ["-1", "Ever slower"]]));
+    }
+    if (d.steps?.length) {
+      el.appendChild(stepStrip(d));
+      el.appendChild(actionLinks([
+        ["New rhythm", () => { d.steps = randomSteps(); d.pattern = "random"; sendSettings(); renderDrums(); }],
+        ["Vary rhythm", () => { d.steps = mutateSteps(d.steps); if (d.pattern !== "random") d.pattern = "custom"; sendSettings(); renderDrums(); }],
+      ]));
+    }
     for (const spec of DRUM_SLIDERS) el.appendChild(boundSlider(d, spec));
     list.appendChild(el);
   });

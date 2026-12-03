@@ -25,10 +25,10 @@ The window is just a white page with the sound drawn across it. Every knob chang
 ## What's inside
 
 - **White ↔ pink noise**, a 10-band EQ, low and high cuts, stereo width, pan.
-- **Resonances**: up to four tuned resonators at once, each with its own chord and scale. This is where the drones come from.
+- **Resonances**: up to four tuned resonators at once, each with its own chord and scale. This is where the drones come from. One kind is a **Shepard tone**: octaves that climb (or fall) forever, as fast or as slow as you like.
 - **A resonant filter** and **four kinds of distortion** (soft, hard, fold, bitcrush).
 - **Reverb**, a slow "breath" swell, fades and a sleep timer.
-- **Drums**: big ensemble drums, simulated rather than sampled. A struck skin, a few players who never quite agree, a cathedral-sized hall. Strike them by hand or let them keep time; every setting, pitch included, can be moved by an LFO.
+- **Drums**: big ensemble drums, simulated rather than sampled. A struck skin, a few players who never quite agree, a cathedral-sized hall. Strike them by hand or give them a rhythm: a steady pulse, a heartbeat, a gallop, a march, one made up on the spot, or a **Risset rhythm**, the beat that keeps rushing forward without ever getting faster. Every setting, pitch included, can be moved by an LFO.
 - **Tempo**: LFOs can lock to the beat, from a sixteenth to four bars.
 - **Modulation**: regular LFOs, random ones (with control over *how* random: distribution, step size, irregular timing, loops that slowly mutate) and Perlin noise. LFOs can move other LFOs.
 - **Explore** rolls a new sound for you; **Vary** nudges the one you have; **Back** takes you back. Explore sometimes brings in drums with a pattern of their own. **Explore filters** tell them what to leave alone: keep your resonances, no drums, no pitch moves, nothing fast…

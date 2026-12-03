@@ -461,3 +461,9 @@ textarea {
 .drum-pitch { display: flex; flex-direction: column; align-items: center; margin: 2px 0 12px; }
 .drum-pitch .caption { font-size: 11px; margin-top: 2px; }
 #tempoRow { margin-bottom: 14px; }
+.row.steps { height: auto; min-height: 28px; padding: 4px 0; }
+.row.steps .cells { grid-column: 2 / 4; display: grid; grid-template-columns: repeat(16, 1fr); gap: 4px 2px; }
+.row.steps .cells button { height: 16px; display: grid; place-items: center; border-left: 1px solid transparent; }
+.row.steps .cells button.beat { border-left-color: var(--faint); }
+.row.steps .cells span { width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--grey); }
+.row.steps .cells span.on { background: var(--ink); border-color: var(--ink); }

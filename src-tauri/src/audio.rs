@@ -1,12 +1,12 @@
 //! The audio engine: a cpal output stream fed by the noise → EQ → space chain.
 
-use crate::drum::Drums;
+use crate::drum::{Drums, Risset};
 use crate::dsp::{
     shape_fold, shape_hard, shape_soft, smooth_coef, soft_clip, Agc, Biquad, Coefs, CombVoice,
     Crusher, Reverb, Source, Svf, EQ_FREQS,
 };
 use crate::modulation::{Mods, MAX_MODS};
-use crate::settings::{DistMode, FilterMode, Settings};
+use crate::settings::{Chord, DistMode, FilterMode, Resonator, Settings};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
@@ -162,11 +162,18 @@ impl Smoothed {
 const MAX_RES: usize = 4;
 /// Comb voices per channel of a resonator, one per chord tone.
 const VOICES: usize = 4;
+/// A Shepard tone uses more: octaves fading in at the bottom and out at the top.
+const MAX_VOICES: usize = 6;
 
 /// One resonator's running state.
 struct ResState {
     id: u32,
-    combs: [[CombVoice; VOICES]; 2],
+    combs: [[CombVoice; MAX_VOICES]; 2],
+    /// Voices in use and the weight of each (Shepard voices fade in and out).
+    voices: usize,
+    weight: [f32; MAX_VOICES],
+    /// Shepard tone: where the octaves are in their climb, 0..1.
+    climb: f32,
     /// Loop gain and damping-lowpass coefficient.
     mix: Smoothed,
     agc: Agc,
@@ -176,16 +183,64 @@ struct ResState {
 
 impl ResState {
     fn new(sr: f32, slot: usize) -> Self {
-        let stagger = |c: usize, v: usize| ((slot * 2 + c) * VOICES + v) * 17;
+        let stagger = |c: usize, v: usize| ((slot * 2 + c) * MAX_VOICES + v) * 17;
         ResState {
             id: u32::MAX,
             combs: std::array::from_fn(|c| {
                 std::array::from_fn(|v| CombVoice::new(sr, stagger(c, v)))
             }),
+            voices: VOICES,
+            weight: [1.0; MAX_VOICES],
+            climb: 0.0,
             mix: Smoothed::new(0.0, smooth_coef(sr, 0.12)),
             agc: Agc::new(sr, 0.5),
             g: 0.99,
             b: 0.5,
+        }
+    }
+}
+
+impl ResState {
+    /// Six octaves of one note, all gliding the same way; a bell over log-frequency
+    /// fades the top one out as a new one fades in at the bottom, so the climb never ends.
+    fn shepard(&mut self, rp: &Resonator, sr: f32, dt: f32, glide: f32) {
+        let rise = rp.rise.clamp(-1.0, 1.0);
+        if rise.abs() > 0.01 {
+            // From one octave a minute up to one every three seconds.
+            let period = 3.0 * 20f32.powf(1.0 - rise.abs());
+            self.climb += rise.signum() * dt / period;
+        }
+        if self.voices != MAX_VOICES {
+            self.voices = MAX_VOICES;
+            for ch in self.combs.iter_mut() {
+                ch.iter_mut().for_each(CombVoice::clear);
+            }
+        }
+        // Wrapping round: each voice now plays what its neighbour played.
+        if self.climb >= 1.0 {
+            self.climb -= 1.0;
+            for ch in self.combs.iter_mut() {
+                ch.rotate_right(1);
+                ch[0].clear();
+            }
+        } else if self.climb < 0.0 {
+            self.climb += 1.0;
+            for ch in self.combs.iter_mut() {
+                ch.rotate_left(1);
+                ch[MAX_VOICES - 1].clear();
+            }
+        }
+        let root = rp.root.clamp(20.0, 2000.0);
+        let det = rp.detune.clamp(0.0, 1.0);
+        for v in 0..MAX_VOICES {
+            let x = (v as f32 + self.climb) / MAX_VOICES as f32;
+            self.weight[v] = (PI * x).sin().powi(2) * 0.6;
+            let f = root * (v as f32 + self.climb - 2.0).exp2();
+            for (c, ch) in self.combs.iter_mut().enumerate() {
+                let cents = det * if c == 0 { 4.0 } else { -4.0 };
+                let f = f * (cents / 1200.0).exp2();
+                ch[v].retarget(sr / f.clamp(14.0, sr * 0.25), glide);
+            }
         }
     }
 }
@@ -244,6 +299,8 @@ struct Engine {
     drums: Drums,
     beats: f64,
     was_playing: bool,
+    /// One Risset clock per drum that plays the endless accelerando.
+    rissets: Vec<Risset>,
 }
 
 impl Engine {
@@ -296,17 +353,18 @@ impl Engine {
             drums: Drums::new(sr),
             beats: 0.0,
             was_playing: false,
+            rissets: Vec::with_capacity(4),
             base: p.clone(),
             mods: Mods::new(),
             p,
         };
         e.update_filters(1.0);
-        e.update_colour(1.0);
+        e.update_colour(1.0, 0.0);
         e
     }
 
     /// Per-block coefficients for the resonator, filter and distortion.
-    fn update_colour(&mut self, amount: f32) {
+    fn update_colour(&mut self, amount: f32, dt: f32) {
         let p = &self.p;
         let glide = 1.0 - (-1.0 / (0.06 * self.sr)).exp();
         // Resonator voices: root snapped to the scale, chord, detune spread.
@@ -324,13 +382,21 @@ impl Engine {
                 }
                 st.mix.v = 0.0;
             }
+            if rp.chord == Chord::Shepard {
+                st.shepard(rp, self.sr, dt, glide);
+                st.g = 1.0 - 10f32.powf(-1.0 - 2.6 * rp.feedback.clamp(0.0, 1.0));
+                st.b = 0.08 + 0.92 * rp.bright.clamp(0.0, 1.0).powf(1.5);
+                continue;
+            }
+            st.voices = VOICES;
+            st.weight = [1.0; MAX_VOICES];
             let root = rp.scale.quantize(rp.root.clamp(20.0, 2000.0));
             let iv = rp.chord.intervals();
             let det = rp.detune.clamp(0.0, 1.0);
             for (c, voices) in st.combs.iter_mut().enumerate() {
                 // The channels are detuned in opposite directions for width.
                 let side = if c == 0 { 4.0 } else { -4.0 };
-                for (v, voice) in voices.iter_mut().enumerate() {
+                for (v, voice) in voices.iter_mut().take(VOICES).enumerate() {
                     let spread = (v as f32 - 1.5) / 1.5;
                     let cents = det * (18.0 * spread + side);
                     let f = root * 2f32.powf((iv[v] + cents / 100.0) / 12.0);
@@ -455,9 +521,10 @@ impl Engine {
                 continue;
             }
             let (mut wl, mut wr) = (0.0, 0.0);
-            for v in 0..VOICES {
-                wl += st.combs[0][v].process(l, st.g, st.b);
-                wr += st.combs[1][v].process(r, st.g, st.b);
+            for v in 0..st.voices {
+                let w = st.weight[v];
+                wl += st.combs[0][v].process(l, st.g, st.b) * w;
+                wr += st.combs[1][v].process(r, st.g, st.b) * w;
             }
             let g = st.agc.track(l * l + r * r, wl * wl + wr * wr).min(8.0);
             sum_l += wl * g * mix;
@@ -558,7 +625,7 @@ impl Engine {
         // ~10 ms block → reach 1 - e^-1 of the new EQ in ~40 ms.
         let block_amt = 1.0 - (-(frames as f32) / (0.04 * self.sr)).exp();
         self.update_filters(block_amt);
-        self.update_colour(block_amt);
+        self.update_colour(block_amt, frames as f32 / self.sr);
 
         let p = &self.p;
         self.res_targets = [0.0; MAX_RES];
@@ -601,7 +668,19 @@ impl Engine {
             }
         }
         let hall = self.p.hall();
-        let pattern = self.p.playing && self.p.drums.iter().any(|d| d.on && d.every > 0.0);
+        let pattern = self.p.playing
+            && self.p.drums.iter().any(|d| {
+                d.on && match d.pattern.as_str() {
+                    "hand" => false,
+                    "pulse" => d.every > 0.0,
+                    "risset" => true,
+                    _ => !d.steps.is_empty(),
+                }
+            });
+        // A Risset clock restarts when its drum leaves the pattern.
+        let drums = &self.p.drums;
+        self.rissets
+            .retain(|r| drums.iter().any(|d| d.id == r.id && d.pattern == "risset"));
         let beat_step = (self.p.bpm.clamp(20.0, 300.0) / 60.0 / self.sr) as f64;
         // Pressing play starts a new bar: the first stroke lands at once.
         if self.p.playing && !self.was_playing {
@@ -738,11 +817,38 @@ impl Engine {
     /// Strike every drum whose beat falls between `before` and now; the bar's first beat is accented.
     #[inline]
     fn keep_time(&mut self, before: f64) {
-        for d in self.p.drums.iter().filter(|d| d.on && d.every > 0.0) {
-            let every = d.every as f64;
-            if (self.beats / every).floor() > (before / every).floor() {
-                let downbeat = (self.beats / 4.0).floor() > (before / 4.0).floor();
-                self.drums.hit(d, if downbeat { 1.0 } else { 0.8 });
+        let now = self.beats;
+        let bps = (self.p.bpm.clamp(20.0, 300.0) / 60.0) as f64;
+        let crossed = |len: f64| (now / len).floor() > (before / len).floor();
+        for d in self.p.drums.iter().filter(|d| d.on) {
+            match d.pattern.as_str() {
+                "hand" => {}
+                "risset" => {
+                    let r = match self.rissets.iter().position(|r| r.id == d.id) {
+                        Some(i) => &mut self.rissets[i],
+                        None => {
+                            self.rissets.push(Risset::new(d.id));
+                            self.rissets.last_mut().expect("just pushed")
+                        }
+                    };
+                    let drums = &mut self.drums;
+                    r.advance(d, bps, self.sr as f64, |d, v| drums.hit(d, v));
+                }
+                "pulse" => {
+                    if d.every > 0.0 && crossed(d.every as f64) {
+                        self.drums.hit(d, if crossed(4.0) { 1.0 } else { 0.8 });
+                    }
+                }
+                _ => {
+                    let step = d.step_beats.clamp(1.0 / 12.0, 4.0) as f64;
+                    if !d.steps.is_empty() && crossed(step) {
+                        let i = ((now / step).floor() as i64).rem_euclid(d.steps.len() as i64);
+                        let v = d.steps[i as usize].clamp(0.0, 1.0);
+                        if v > 0.001 {
+                            self.drums.hit(d, v);
+                        }
+                    }
+                }
             }
         }
     }
@@ -935,6 +1041,62 @@ mod tests {
         for w in onsets.windows(2) {
             assert!((w[1] - w[0] - 1.0).abs() < 0.02, "{onsets:?}");
         }
+    }
+
+    #[test]
+    fn step_patterns_play_their_steps() {
+        // 120 BPM, sixteenths, strong-rest-rest-soft: two strokes a beat, four a second.
+        let drum = Drum {
+            pattern: "custom".into(),
+            steps: vec![1.0, 0.0, 0.0, 0.5],
+            decay: 0.2,
+            send: 0.0,
+            ensemble: 1.0,
+            ..Drum::default()
+        };
+        let s = Settings {
+            playing: true,
+            volume: 0.0,
+            bpm: 120.0,
+            drums: vec![drum],
+            ..Default::default()
+        };
+        let (mut e, shared) = engine(s);
+        let mut buf = vec![0.0f32; 240 * 2];
+        let (mut onsets, mut prev) = (0, 0.0f32);
+        for _ in 0..(SR as usize * 2 / 240) {
+            e.process(&mut buf, 2, &shared);
+            if e.drums.env > prev * 1.5 + 0.02 {
+                onsets += 1;
+            }
+            prev = e.drums.env;
+        }
+        assert_eq!(onsets, 8);
+    }
+
+    #[test]
+    fn a_shepard_resonance_keeps_climbing_at_a_steady_level() {
+        let s = Settings {
+            playing: true,
+            volume: 0.7,
+            resonators: vec![Resonator {
+                chord: Chord::Shepard,
+                rise: 1.0,
+                mix: 1.0,
+                root: 110.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (mut e, shared) = engine(s);
+        let p = peaks(&mut e, &shared, 20.0); // several octaves of climb at 3 s each
+        let rms: Vec<f32> = p[30..].to_vec();
+        let (lo, hi) = (
+            rms.iter().cloned().fold(1.0, f32::min),
+            rms.iter().cloned().fold(0.0, f32::max),
+        );
+        assert!(lo > 0.05 && hi / lo < 2.5, "level wanders: {lo}..{hi}");
+        assert!(e.res[0].climb >= 0.0 && e.res[0].climb < 1.0);
     }
 
     #[test]

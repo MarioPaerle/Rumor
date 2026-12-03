@@ -68,7 +68,8 @@ function randomSound(choices = null) {
         mix: count === 1 ? between(0.4, 0.95) : between(0.3, 0.7),
         root: base * (k ? pick([1.5, 2, 3, 4]) : 1),
         feedback: between(0.45, 0.95), bright: between(0.2, 0.85), detune: between(0, 0.5),
-        chord: pick(["unison", "octave", "fifth", "fifth", "major", "minor", "sus", "seventh", "cluster"]),
+        chord: chance(0.12) ? "shepard" : pick(["unison", "octave", "fifth", "fifth", "major", "minor", "sus", "seventh", "cluster"]),
+        rise: round2(pick([-1, 1, 1]) * between(0.25, 0.85)),
         scale,
       });
     }
@@ -147,10 +148,71 @@ function nearbySound() {
     for (const d of n.drums || []) {
       for (const key of ["tone", "bend", "hardness", "strike", "slap", "body", "bass", "drive", "loose", "spread", "send"]) d[key] = clamp(d[key] + gauss() * VARY, 0, 1);
       d.decay = clamp(d.decay * Math.pow(2, gauss() * 0.4), 0.2, 12);
+      if (d.steps?.length && chance(0.7)) {
+        d.steps = mutateSteps(d.steps);
+        if (d.pattern !== "random") d.pattern = "custom";
+      }
+      if (d.pattern === "risset" && chance(0.3)) d.rissetBars = pick([2, 4, 8]);
       if (allowed("pitch")) d.pitch = clamp(d.pitch * Math.pow(2, gauss() * 2 / 12), 20, 160);
     }
   }
   return n;
+}
+
+// ------------------------------------------------------------------ rhythm
+
+// One bar of sixteenths each: the strength of every step, 0 = rest.
+const STEP_PATTERNS = {
+  heartbeat: [1, 0, 0, 0.7, 0, 0, 0, 0, 1, 0, 0, 0.7, 0, 0, 0, 0],
+  gallop: [1, 0, 0.55, 0.7, 0.9, 0, 0.55, 0.7, 0.9, 0, 0.55, 0.7, 0.9, 0, 0.55, 0.7],
+  tresillo: [1, 0, 0, 0.8, 0, 0, 0.8, 0, 1, 0, 0, 0.8, 0, 0, 0.8, 0],
+  march: [1, 0, 0, 0, 0.6, 0, 0.6, 0, 1, 0, 0, 0, 0.6, 0.6, 0.6, 0],
+  ostinato: [1, 0, 0, 0.8, 0, 0, 0.8, 0, 0, 0.8, 0, 0, 1, 0, 0.6, 0.6],
+};
+const round2 = (v) => Math.round(v * 100) / 100;
+
+/**
+ * A new rhythm that still sounds like drumming: the downbeat always lands, beats
+ * are likelier than off-beats, off-beats than sixteenths, strong steps are louder,
+ * and a second bar now and then ends in a fill.
+ */
+function randomSteps(density = between(0.25, 0.65)) {
+  const bar = () => {
+    const s = new Array(16).fill(0);
+    for (let i = 0; i < 16; i++) {
+      const weight = i % 8 === 0 ? 0.95 : i % 4 === 0 ? 0.65 : i % 2 === 0 ? 0.35 : 0.16;
+      if (chance(Math.min(1, weight * density * 1.7))) s[i] = round2(i % 4 === 0 ? between(0.75, 1) : between(0.4, 0.8));
+    }
+    s[0] = 1;
+    return s;
+  };
+  const one = bar();
+  if (!chance(0.45)) return one;
+  const two = one.slice();
+  for (let i = 12; i < 16; i++) two[i] = chance(0.6) ? round2(between(0.45, 0.9)) : 0;
+  return one.concat(two);
+}
+
+/** Vary a rhythm a little: a step or two moves, the accents breathe. The downbeat stays. */
+function mutateSteps(steps) {
+  const s = steps.map((v) => (v ? round2(clamp(v + gauss() * 0.1, 0.3, 1)) : 0));
+  for (let k = 0; k < 1 + Math.floor(rnd() * 2); k++) {
+    const i = 1 + Math.floor(rnd() * (s.length - 1));
+    s[i] = s[i] ? 0 : round2(between(0.4, 0.8));
+  }
+  s[0] = s[0] || 1;
+  return s;
+}
+
+/** A rhythm for drum number `k` of a group: the first keeps the pulse, the others answer. */
+function randomPattern(k) {
+  const pick1 = k === 0
+    ? pick(["pulse", "pulse", "heartbeat", "march", "ostinato", "tresillo", "random", "random", "risset"])
+    : pick(["random", "random", "gallop", "tresillo", "pulse", "heartbeat"]);
+  if (pick1 === "pulse") return { pattern: "pulse", steps: [], every: k === 0 ? pick([2, 4, 4, 8]) : pick([1, 2, 0.5]) };
+  if (pick1 === "risset") return { pattern: "risset", steps: [], rissetBars: pick([2, 4, 4, 8]), rissetDir: chance(0.75) ? 1 : -1 };
+  if (pick1 === "random") return { pattern: "random", steps: randomSteps() };
+  return { pattern: pick1, steps: STEP_PATTERNS[pick1].slice() };
 }
 
 /** Big drums, sometimes: deep, long, in a large hall, with a pattern of their own. */
@@ -183,8 +245,7 @@ function randomDrums(n) {
     send: between(0.5, 0.9),
     level: between(0.6, 0.9),
     pan: [0, -0.45, 0.45][k],
-    // The deepest drum keeps the slow pulse; the others answer between its strokes.
-    every: k === 0 ? pick([2, 4, 4, 8]) : pick([1, 2, 0.5, 4]),
+    ...randomPattern(k),
   }));
 }
 

@@ -100,6 +100,7 @@ fn resonator_param<'a>(r: &'a mut Resonator, param: &str) -> Option<(&'a mut f32
         "feedback" => (&mut r.feedback, UNIT),
         "bright" => (&mut r.bright, UNIT),
         "detune" => (&mut r.detune, UNIT),
+        "rise" => (&mut r.rise, lin(-1.0, 1.0)),
         _ => return None,
     })
 }
