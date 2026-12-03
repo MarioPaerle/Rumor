@@ -83,6 +83,8 @@ fn setting<'a>(s: &'a mut Settings, key: &str) -> Option<(&'a mut f32, Range)> {
         "vWeight" => (&mut s.v_weight, UNIT),
         "vHeight" => (&mut s.v_height, UNIT),
         "vTwist" => (&mut s.v_twist, UNIT),
+        "bpm" => (&mut s.bpm, log(40.0, 200.0)),
+        "transpose" => (&mut s.transpose, lin(-12.0, 12.0)),
         "drumHallMix" => (&mut s.drum_hall_mix, UNIT),
         "drumHallSize" => (&mut s.drum_hall_size, UNIT),
         "drumHallDecay" => (&mut s.drum_hall_decay, log(0.3, 15.0)),
@@ -253,7 +255,12 @@ impl Chan {
         if !self.started {
             self.started = true;
             self.t = start;
-            self.prev = draw(rng, &m.dist);
+            // An arc sets out from the base value itself.
+            self.prev = if m.shape == Shape::Arch {
+                0.0
+            } else {
+                draw(rng, &m.dist)
+            };
             self.next = self.prev;
             self.next = next_value(self, m, rng);
         }
@@ -266,6 +273,10 @@ impl Chan {
             self.dur = (1.0 + j * 0.9 * rng.next()).max(0.1);
             self.prev = self.next;
             self.next = next_value(self, m, rng);
+        }
+        if m.shape == Shape::Arch {
+            let e = 0.5 - 0.5 * (PI * self.t.min(1.0)).cos();
+            return self.prev + (self.next - self.prev) * e;
         }
         if m.shape != Shape::Smooth {
             return self.next;
@@ -315,8 +326,19 @@ fn reflect(mut v: f32) -> f32 {
     v.clamp(-1.0, 1.0)
 }
 
+/// The next turning point of an arc: after a rise it would rather fall, after a fall rise.
+fn arch_next(ch: &Chan, rng: &mut Rng) -> f32 {
+    let rose = ch.next > ch.prev;
+    let up = unit(rng) < if rose { 0.25 } else { 0.75 };
+    let size = 0.35 + 0.65 * unit(rng);
+    reflect(if up { ch.next + size } else { ch.next - size })
+}
+
 /// Choose the next value of a random stream according to the modulator's character.
 fn next_value(ch: &mut Chan, m: &Modulator, rng: &mut Rng) -> f32 {
+    if m.shape == Shape::Arch {
+        return arch_next(ch, rng);
+    }
     let fresh = |rng: &mut Rng, from: f32| -> f32 {
         let d = draw(rng, &m.dist);
         let walk = m.walk.clamp(0.0, 1.0);
@@ -442,7 +464,7 @@ impl Mods {
         for (c, o) in out.iter_mut().enumerate().take(channels) {
             let spread = if all_eq { c as f64 * BAND_SPREAD } else { 0.0 };
             let v = match m.shape {
-                Shape::Smooth | Shape::Steps => {
+                Shape::Smooth | Shape::Steps | Shape::Arch => {
                     slot.chans[c].advance(m, &mut slot.rng, rate * dt, (spread as f32).fract())
                 }
                 Shape::Perlin => {
@@ -592,6 +614,45 @@ mod tests {
             "a quarter bar in is the sine's peak"
         );
         assert!(at(4.0).abs() < 1e-3 && at(8.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn an_arch_sets_out_from_the_base_and_rises_then_falls() {
+        let s = Settings {
+            bpm: 90.0,
+            mods: vec![Modulator {
+                id: 1,
+                shape: Shape::Arch,
+                target: "bpm".into(),
+                rate: 1.0,
+                depth: 0.2,
+                seed: 7,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut m = Mods::new();
+        let mut path = Vec::new();
+        for _ in 0..6000 {
+            let mut e = s.clone();
+            m.apply(&mut e, 0.01);
+            path.push(e.bpm);
+        }
+        assert!(
+            (path[0] - 90.0).abs() < 1.0,
+            "starts at the base: {}",
+            path[0]
+        );
+        assert!(path.iter().all(|b| (70.0..=115.0).contains(b)));
+        // Turning points: count rises followed by falls versus repeated directions.
+        let mut dirs = Vec::new();
+        for w in path.windows(2) {
+            let d = (w[1] - w[0]).signum();
+            if d != 0.0 && dirs.last() != Some(&d) {
+                dirs.push(d);
+            }
+        }
+        assert!(dirs.len() > 20, "it keeps moving: {}", dirs.len());
     }
 
     #[test]

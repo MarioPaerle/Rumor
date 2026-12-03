@@ -88,6 +88,7 @@ impl App {
             let (playing, volume, theme) = (s.playing, s.volume, std::mem::take(&mut s.theme));
             let explore_off = std::mem::take(&mut s.explore_off);
             let motion = std::mem::take(&mut s.motion);
+            let arcs = std::mem::take(&mut s.arcs);
             let pal = (
                 s.pal_hue,
                 s.pal_span,
@@ -102,6 +103,7 @@ impl App {
             s.theme = theme;
             s.explore_off = explore_off;
             s.motion = motion;
+            s.arcs = arcs;
             (
                 s.pal_hue,
                 s.pal_span,

@@ -21,6 +21,45 @@ const EXPLORE_GROUPS = [
 const allowed = (group) => !(S.exploreOff || []).includes(group);
 const FAST = 1.2; // Hz: above this a modulator counts as a fast move
 
+// Slow arcs: axes Explore settles and then lets rise and fall, ten to twenty times
+// slower than everything else. Vary leaves them alone.
+const ARC_AXES = [
+  ["bpm", "BPM", "bpm", [0.1, 0.18]],
+  ["pitch", "Pitch", "transpose", [0.08, 0.2]],
+  ["colour", "Colour", "color", [0.15, 0.3]],
+  ["filter", "Filter", "filterFreq", [0.08, 0.15]],
+  ["reverb", "Reverb", "reverbMix", [0.15, 0.3]],
+];
+const arcOn = (axis) => (S.arcs || []).includes(axis);
+/** Settings an arc axis holds still under Vary. */
+function arcKeys() {
+  return new Set(ARC_AXES.filter(([axis]) => arcOn(axis)).map(([, , key]) => key));
+}
+
+/** A slow arc over `axis`: the Arch shape (random ramps that would rather rise then fall). */
+function arcMod(axis, mods, id) {
+  const [, , target, [lo, hi]] = ARC_AXES.find(([a]) => a === axis);
+  const rates = mods.filter((m) => !m.arc && !m.target.startsWith("mod")).map((m) => m.rate).sort((a, b) => a - b);
+  const typical = rates.length ? rates[Math.floor(rates.length / 2)] : 0.1;
+  return {
+    ...MOD_DEFAULTS, id, on: true, arc: true, shape: "arch", target,
+    rate: clamp(typical / between(10, 20), 1 / 240, 1 / 30),
+    depth: between(lo, hi), jitter: between(0.2, 0.5), phase: 0, seed: 1 + Math.floor(rnd() * 99999),
+  };
+}
+
+/** Replace the arcs in `n` with fresh ones for every chosen axis that applies to it. */
+function withArcs(n) {
+  const mods = n.mods.filter((m) => !m.arc);
+  for (const [axis] of ARC_AXES) {
+    if (!arcOn(axis) || (axis === "filter" && n.filterMode === "off")) continue;
+    if (mods.length >= MAX_MODS) break;
+    mods.push(arcMod(axis, mods, mods.reduce((a, m) => Math.max(a, m.id), 0) + 1));
+  }
+  n.mods = mods;
+  return n;
+}
+
 /** Which explore group a setting belongs to. */
 function groupOf(key) {
   if (key === "color" || key.startsWith("eq") || key.endsWith("Cut")) return "tone";
@@ -29,6 +68,7 @@ function groupOf(key) {
   if (key.startsWith("dist")) return "distortion";
   if (key.startsWith("pal") || /^v[A-Z]/.test(key)) return "picture";
   if (key === "bpm" || key.startsWith("drum")) return "drums";
+  if (key === "transpose") return "pitch";
   return "space"; // width, pan, reverb, breath
 }
 const LOG_KEYS = new Set(["eqQ", "lowCut", "highCut", "filterFreq", "distTone", "breathRate"]);
@@ -109,6 +149,16 @@ function randomSound(choices = null) {
   else if (choices) n.mods = choices.modulation ? randomDriftMods(n) : [];
   else n.mods = randomGestures(n, n.filterMode !== "off", n.distMode !== "off");
   for (const k of KEEP) n[k] = S[k];
+  if (choices) {
+    // Drift keeps the arcs it found.
+    const arcs = S.mods.filter((m) => m.arc);
+    n.mods = n.mods.slice(0, MAX_MODS - arcs.length);
+    let id = n.mods.reduce((a, m) => Math.max(a, m.id), 0);
+    n.mods = n.mods.concat(arcs.map((m) => ({ ...clone(m), id: ++id })));
+  } else {
+    n.transpose = 0;
+    withArcs(n);
+  }
   return n;
 }
 
@@ -118,22 +168,25 @@ const VARY = 0.12;
 
 function nearbySound() {
   const n = clone(S);
+  const held = arcKeys();
+  const pitchHeld = held.has("transpose");
   for (const [k, [lo, hi, log]] of Object.entries(TARGETS)) {
-    if (KEEP.includes(k) || k.startsWith("v") || typeof n[k] !== "number" || !allowed(groupOf(k))) continue;
+    if (KEEP.includes(k) || held.has(k) || k === "transpose" || k.startsWith("v") || typeof n[k] !== "number" || !allowed(groupOf(k))) continue;
     n[k] = log ? clamp(n[k] * Math.pow(hi / lo, gauss() * VARY * 0.8), lo, hi) : clamp(n[k] + gauss() * VARY * (hi - lo), lo, hi);
   }
   if (allowed("tone")) n.eq = n.eq.map((v) => Math.round(clamp(v + gauss() * 2.5, -S.eqRange, S.eqRange) * 10) / 10);
   if (allowed("modulation")) {
     for (const m of n.mods) {
-      if (m.sync > 0) continue;
+      if (m.sync > 0 || m.arc) continue;
       m.rate = clamp(m.rate * Math.pow(2, gauss() * 0.5), 0.01, allowed("fast") ? 8 : Math.max(m.rate, FAST));
       m.depth = clamp(m.depth + gauss() * VARY, 0, 1);
     }
     // Now and then one movement is swapped for another.
     if (n.mods.length && chance(0.35)) {
-      const fresh = randomGestures(n, n.filterMode !== "off", n.distMode !== "off").find((m) => !m.target.startsWith("mod"));
-      if (fresh) {
-        const old = pick(n.mods.filter((m) => !m.target.startsWith("mod")).concat(n.mods[0]));
+      const fresh = randomGestures(n, n.filterMode !== "off", n.distMode !== "off").find((m) => !m.target.startsWith("mod") && !held.has(m.target));
+      const swappable = n.mods.filter((m) => !m.arc && !m.target.startsWith("mod"));
+      if (fresh && swappable.length) {
+        const old = pick(swappable);
         Object.assign(old, { ...fresh, id: old.id });
       }
     }
@@ -141,7 +194,7 @@ function nearbySound() {
   if (allowed("resonances")) {
     for (const r of n.resonators) {
       for (const key of ["mix", "feedback", "bright", "detune"]) r[key] = clamp(r[key] + gauss() * VARY, 0, 1);
-      if (allowed("pitch") && chance(0.3)) r.root = clamp(r.root * Math.pow(2, pick([-7, -5, 5, 7]) / 12), 27.5, 880);
+      if (allowed("pitch") && !pitchHeld && chance(0.3)) r.root = clamp(r.root * Math.pow(2, pick([-7, -5, 5, 7]) / 12), 27.5, 880);
     }
   }
   if (allowed("drums")) {
@@ -153,7 +206,7 @@ function nearbySound() {
         if (d.pattern !== "random") d.pattern = "custom";
       }
       if (d.pattern === "risset") d.rissetBars = clamp(d.rissetBars * Math.pow(2, gauss() * 0.4), 2, 64);
-      if (allowed("pitch")) d.pitch = clamp(d.pitch * Math.pow(2, gauss() * 2 / 12), 20, 160);
+      if (allowed("pitch") && !pitchHeld) d.pitch = clamp(d.pitch * Math.pow(2, gauss() * 2 / 12), 20, 160);
     }
   }
   return n;
@@ -451,29 +504,70 @@ function stopDrift() {
   clearInterval(drift.timer);
   drift = null;
   $("#drift").setAttribute("aria-pressed", "false");
+  $("#vary").setAttribute("aria-pressed", "false");
 }
 
-function toggleDrift() {
-  if (drift) { stopDrift(); return; }
-  if (!S) return;
+/**
+ * Drift roams through very different sounds; Vary wanders around this one, from one
+ * nearby point to the next. Both glide without pause, patterns included.
+ */
+function toggleDrift(mode = "drift") {
+  const was = drift?.mode;
+  stopDrift();
+  if (was === mode || !S) return;
   morphId = null;
-  $("#drift").setAttribute("aria-pressed", "true");
-  drift = { timer: setInterval(tickDrift, DRIFT_TICK_MS), last: performance.now(), choices: [], transition: null, started: false };
+  $(mode === "vary" ? "#vary" : "#drift").setAttribute("aria-pressed", "true");
+  drift = { mode, timer: setInterval(tickDrift, DRIFT_TICK_MS), last: performance.now(), choices: [], transition: null, started: false };
 }
 
 function beginDriftTransition() {
-  if (!drift.choices.length) drift.choices = driftChoices();
   const from = clone(S);
-  const to = randomSound(nearestChoice(from));
-  gentleStep(from, to);
-  if (isColourTheme() && allowed("picture")) randomPalette(to);
+  let to;
+  if (drift.mode === "vary") {
+    to = nearbySound();
+  } else {
+    if (!drift.choices.length) drift.choices = driftChoices();
+    to = randomSound(nearestChoice(from));
+    gentleStep(from, to);
+    if (isColourTheme() && allowed("picture")) randomPalette(to);
+  }
   return {
     from, to, elapsed: 0, duration: Number($("#driftInterval").value) * 1000,
     keys: Object.keys(to).filter((key) => typeof to[key] === "number" && !KEEP.includes(key) && from[key] !== to[key]),
     resonators: resonatorVoicing(from) !== resonatorVoicing(to),
-    mods: JSON.stringify(from.mods) !== JSON.stringify(to.mods),
+    mods: modVoicing(from) !== modVoicing(to),
+    drums: drumVoicing(from) !== drumVoicing(to),
     swapped: false,
   };
+}
+
+/** What makes modulators different movements; their speed and depth can glide. */
+const modVoicing = (s) => JSON.stringify(s.mods.map(({ id, target, shape, sync, arc, polarity, seed }) => [id, target, shape, sync, arc, polarity, seed]));
+/** What makes drums different instruments; everything else, patterns included, can glide. */
+const drumVoicing = (s) => JSON.stringify((s.drums || []).map(({ id, on, pattern, every }) => [id, on, pattern === "risset" || pattern === "pulse" || pattern === "hand" ? pattern : "steps", every]));
+
+/** Two step patterns as equal-length lists, the shorter repeated. */
+function alignSteps(a, b) {
+  const n = Math.max(a.length, b.length);
+  const at = (s, i) => (s.length ? s[i % s.length] : 0);
+  return [Array.from({ length: n }, (_, i) => at(a, i)), Array.from({ length: n }, (_, i) => at(b, i))];
+}
+
+/** Glide drums of the same kind: every number, and the strength of every step. */
+function glideDrums(from, to, e, done) {
+  S.drums.forEach((d, i) => {
+    const a = from.drums[i], b = to.drums[i];
+    for (const key of Object.keys(b)) {
+      if (typeof b[key] !== "number" || key === "id" || key === "every") continue;
+      d[key] = done ? b[key] : lerp(a[key], b[key], e);
+    }
+    if (b.steps?.length || a.steps?.length) {
+      const [sa, sb] = alignSteps(a.steps || [], b.steps || []);
+      // Steps fade in and out one by one: one rhythm turns into the next.
+      d.steps = done ? (b.steps || []).slice() : sa.map((x, j) => Math.round(lerp(x, sb[j], e) * 1000) / 1000);
+    }
+    if (done) d.pattern = b.pattern;
+  });
 }
 
 // Drift wanders rather than jumps. Each step takes the next combination that
@@ -564,14 +658,26 @@ function applyDriftTransition(move, progress) {
   if (!move.resonators) {
     S.resonators.forEach((r, i) => {
       for (const k of GLIDING_RES_KEYS) r[k] = lerp(from.resonators[i][k], to.resonators[i][k], e);
+      r.rise = lerp(from.resonators[i].rise ?? 0, to.resonators[i].rise ?? 0, e);
     });
   }
+  if (!move.mods) {
+    S.mods.forEach((m, i) => {
+      if (m.arc) return;
+      const a = from.mods[i], b = to.mods[i];
+      m.depth = lerp(a.depth, b.depth, e);
+      m.rate = Math.exp(lerp(Math.log(a.rate), Math.log(b.rate), e));
+    });
+  }
+  if (!move.drums) glideDrums(from, to, e, progress === 1);
   const swap = incoming && !move.swapped;
   if (swap) move.swapped = true;
+  if (swap && move.drums) S.drums = clone(to.drums);
   for (const [key, amount] of [["resonators", "mix"], ["mods", "depth"]]) {
     if (!move[key]) continue;
     if (swap) S[key] = clone(source[key]);
-    S[key].forEach((item, i) => { item[amount] = source[key][i][amount] * fade; });
+    // Slow arcs carry on through the swap.
+    S[key].forEach((item, i) => { if (!item.arc) item[amount] = source[key][i][amount] * fade; });
   }
   sendDriftSettings();
   refreshDriftDisplay(swap || progress === 1);
@@ -584,9 +690,6 @@ function explore() {
   morphTo(n, 1600);
 }
 
-function vary() {
-  if (S) morphTo(nearbySound(), 900);
-}
 
 function undo() {
   if (!undoStack.length) return;
@@ -597,13 +700,27 @@ function explorePalette() {
   morphTo(randomPalette(clone(S)), 1200);
 }
 
-/** The little menu under Explore: which groups it may change. */
+/** The little menu under Explore: which groups it may change, and which axes get slow arcs. */
 function renderExploreMenu() {
   const off = S.exploreOff || [];
   $("#exploreMenu").innerHTML = EXPLORE_GROUPS.map(([g, label]) => `<button data-g="${g}" class="${off.includes(g) ? "off" : "on"}">${label}</button>`).join("")
-    + `<button class="all" data-g="">All</button>`;
+    + `<button class="all" data-g="">All</button>`
+    + `<span class="menu-head">Slow arcs</span>`
+    + ARC_AXES.map(([axis, label]) => `<button data-arc="${axis}" class="${arcOn(axis) ? "on" : "off"}">${label}</button>`).join("");
   $("#exploreFilter").textContent = off.length ? `Explore filters · ${off.length} off` : "Explore filters";
   $("#exploreFilter").classList.toggle("active", off.length > 0);
+}
+
+/** Give an axis a slow arc now (or take it away); Explore keeps the choice. */
+function toggleArc(axis) {
+  const [, , key] = ARC_AXES.find(([a]) => a === axis);
+  const on = !arcOn(axis);
+  S.arcs = ARC_AXES.map(([a]) => a).filter((a) => (a === axis ? on : arcOn(a)));
+  S.mods = S.mods.filter((m) => !(m.arc && m.target === key));
+  if (on && S.mods.length < MAX_MODS) S.mods.push(arcMod(axis, S.mods, S.mods.reduce((a, m) => Math.max(a, m.id), 0) + 1));
+  renderExploreMenu();
+  renderMods();
+  sendSettings();
 }
 
 function toggleExploreGroup(g) {

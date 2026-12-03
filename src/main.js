@@ -79,6 +79,8 @@ const DEFAULTS = {
 // Settings a modulator can move: [min, max, log, label, group].
 const TARGETS = {
   volume: [0, 1, false, "Volume", "Sound"],
+  bpm: [40, 200, true, "Tempo", "Sound"],
+  transpose: [-12, 12, false, "Transpose", "Sound"],
   color: [0, 1, false, "Colour", "Sound"],
   pan: [-1, 1, false, "Pan", "Sound"],
   width: [0, 1, false, "Stereo width", "Sound"],
@@ -766,8 +768,8 @@ $("#presetReset").addEventListener("click", async () => {
 // ------------------------------------------------------------------ exploration
 
 $("#explore").addEventListener("click", explore);
-$("#drift").addEventListener("click", toggleDrift);
-$("#vary").addEventListener("click", vary);
+$("#drift").addEventListener("click", () => toggleDrift("drift"));
+$("#vary").addEventListener("click", () => toggleDrift("vary"));
 $("#undo").addEventListener("click", undo);
 $("#exploreFilter").addEventListener("click", (e) => {
   e.stopPropagation();
@@ -776,6 +778,7 @@ $("#exploreFilter").addEventListener("click", (e) => {
 $("#exploreMenu").addEventListener("click", (e) => {
   e.stopPropagation();
   if (e.target.dataset.g !== undefined) toggleExploreGroup(e.target.dataset.g);
+  if (e.target.dataset.arc) toggleArc(e.target.dataset.arc);
 });
 document.addEventListener("click", () => { $("#exploreMenu").hidden = true; });
 
@@ -808,9 +811,9 @@ document.querySelectorAll("aside .close").forEach((b) => b.addEventListener("cli
 
 const SHAPES = [
   ["sine", "Sine"], ["triangle", "Triangle"], ["square", "Square"], ["saw", "Saw"],
-  null, ["smooth", "Random"], ["steps", "Steps"], ["perlin", "Perlin"],
+  null, ["smooth", "Random"], ["steps", "Steps"], ["perlin", "Perlin"], ["arch", "Arch"],
 ];
-const RANDOM = new Set(["smooth", "steps", "perlin"]);
+const RANDOM = new Set(["smooth", "steps", "perlin", "arch"]);
 const STEPPED = new Set(["smooth", "steps"]);
 const MOD_DEFAULTS = { dist: "uniform", walk: 1, jitter: 0, chance: 1, glide: 1, loopLen: 0, mutate: 0.25, polarity: "both", seed: 0, octaves: 3, rough: 0.5 };
 const MAX_MODS = 8;
@@ -823,7 +826,7 @@ const MOD_SLIDERS = [
   { k: "octaves", label: "Octaves", min: 1, max: 6, step: 1, fmt: (v) => `${Math.round(v)}`, when: (s) => s === "perlin" },
   { k: "rough", label: "Roughness", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => s === "perlin" },
   { k: "walk", label: "Step", min: 0, max: 1, step: 0.001, fmt: (v) => (v > 0.995 ? "free" : pct(v)), when: (s) => STEPPED.has(s) },
-  { k: "jitter", label: "Irregularity", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.005 ? "regular" : pct(v)), when: (s) => STEPPED.has(s) },
+  { k: "jitter", label: "Irregularity", min: 0, max: 1, step: 0.001, fmt: (v) => (v < 0.005 ? "regular" : pct(v)), when: (s) => STEPPED.has(s) || s === "arch" },
   { k: "chance", label: "Chance", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => STEPPED.has(s) },
   { k: "glide", label: "Glide", min: 0, max: 1, step: 0.001, fmt: pct, when: (s) => s === "smooth" },
   { k: "loopLen", label: "Repeat", min: 0, max: 16, step: 1, fmt: (v) => (v < 2 ? "never" : `every ${Math.round(v)} steps`), when: (s) => STEPPED.has(s) },
@@ -1242,7 +1245,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "d" && plain) togglePanel("drums");
   else if (e.key === "h" && plain) strikeAll();
   else if (e.key === "r" && plain) explore();
-  else if (e.key === "v" && plain) vary();
+  else if (e.key === "v" && plain) toggleDrift("vary");
   else if (e.key === "t" && plain) cycleTheme();
   else if (e.key === "z" && e.metaKey) { e.preventDefault(); undo(); }
   else if (e.key === "," && e.metaKey) { e.preventDefault(); openSettings(); }

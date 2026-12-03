@@ -61,6 +61,10 @@ pub struct Settings {
     pub explore_off: Vec<String>,
     /// How often the picture is redrawn: fluid | normal | calm | still (kept across presets).
     pub motion: String,
+    /// Axes Explore gives a slow arc and Vary leaves alone: bpm | pitch | colour | filter | reverb (kept across presets).
+    pub arcs: Vec<String>,
+    /// Every resonance and drum, moved together, in semitones.
+    pub transpose: f32,
     // ----- palette of the colour themes (visual only, modulatable, kept across presets)
     pub pal_hue: f32,
     pub pal_span: f32,
@@ -225,6 +229,8 @@ pub enum Shape {
     Steps,
     /// Fractal Perlin noise in time: organic, continuous wandering.
     Perlin,
+    /// Random ramps that would rather rise then fall: slow arcs over the base.
+    Arch,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -265,6 +271,8 @@ pub struct Modulator {
     pub octaves: f32,
     /// Perlin: weight of the finer octaves.
     pub rough: f32,
+    /// A slow arc set by Explore over one of the chosen axes; Vary leaves it alone.
+    pub arc: bool,
     /// Beats per cycle, locked to the tempo; 0 = free, following `rate`.
     pub sync: f32,
 }
@@ -290,6 +298,7 @@ impl Default for Modulator {
             seed: 0,
             octaves: 3.0,
             rough: 0.5,
+            arc: false,
             sync: 0.0,
         }
     }
@@ -337,6 +346,8 @@ impl Default for Settings {
             theme: "light".into(),
             explore_off: Vec::new(),
             motion: "normal".into(),
+            arcs: vec!["bpm".into(), "pitch".into()],
+            transpose: 0.0,
             pal_hue: 350.0,
             pal_span: 280.0,
             pal_sat: 0.88,

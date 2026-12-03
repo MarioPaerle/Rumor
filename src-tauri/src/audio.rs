@@ -498,6 +498,11 @@ impl Engine {
             self.mods.beats = self.beats;
             self.mods.apply(&mut self.p, frames as f32 / self.sr);
         }
+        if (active || changed) && self.p.transpose != 0.0 {
+            let k = (self.p.transpose.clamp(-24.0, 24.0) / 12.0).exp2();
+            self.p.resonators.iter_mut().for_each(|r| r.root *= k);
+            self.p.drums.iter_mut().for_each(|d| d.pitch *= k);
+        }
         if let Some(mut live) = self.meter.live.try_lock() {
             match (active, live.as_mut()) {
                 (true, Some(x)) => x.clone_from(&self.p),

@@ -467,3 +467,5 @@ textarea {
 .row.steps .cells button.beat { border-left-color: var(--faint); }
 .row.steps .cells span { width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--grey); }
 .row.steps .cells span.on { background: var(--ink); border-color: var(--ink); }
+.explore-menu .menu-head { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--faint); font-size: 9.5px; letter-spacing: .22em; text-transform: uppercase; color: var(--grey); }
+#vary[aria-pressed="true"] { border-bottom-color: var(--ink); }
