@@ -31,7 +31,7 @@ The window is just a white page with the sound drawn across it. Every knob chang
 - **Drums**: big ensemble drums, simulated rather than sampled. A struck skin, a few players who never quite agree, a cathedral-sized hall. Strike them by hand or let them keep time; every setting, pitch included, can be moved by an LFO.
 - **Tempo**: LFOs can lock to the beat, from a sixteenth to four bars.
 - **Modulation**: regular LFOs, random ones (with control over *how* random: distribution, step size, irregular timing, loops that slowly mutate) and Perlin noise. LFOs can move other LFOs.
-- **Explore** rolls a new sound for you; **Vary** nudges the one you have; **Back** takes you back. **Explore filters** tell them what to leave alone: keep your resonances, no pitch moves, nothing fast…
+- **Explore** rolls a new sound for you; **Vary** nudges the one you have; **Back** takes you back. Explore sometimes brings in drums with a pattern of their own. **Explore filters** tell them what to leave alone: keep your resonances, no drums, no pitch moves, nothing fast…
 - Presets you can save, copy and paste.
 - Black, white and colour themes, with a palette you can play with (and modulate, of course).
 - The Mac's play/pause and skip keys work: skip moves between presets.
@@ -52,8 +52,8 @@ With the window open, **Settings → Picture → Motion** chooses how often the 
 | Motion | Frames a second | CPU |
 |---|---|---|
 | Fluid | 60 | ~65% |
-| Normal | 30 | ~43% |
-| Calm (default) | 12 | ~21% |
+| Normal (default) | 30 | ~43% |
+| Calm | 12 | ~21% |
 | Still | 1 | ~1% |
 
 A picture that moves can't be free: if you want Rumor to cost nothing, choose Still, or minimise the window.

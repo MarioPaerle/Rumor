@@ -2,10 +2,7 @@
 "use strict";
 
 // Never touched by exploration: transport, timing and the look.
-const KEEP = [
-  "playing", "volume", "theme", "motion", "fade", "sleep", "eqRange", "exploreOff",
-  "bpm", "drums", "drumHallMix", "drumHallSize", "drumHallDecay", "drumHallDamp", "drumHallPredelay",
-];
+const KEEP = ["playing", "volume", "theme", "motion", "fade", "sleep", "eqRange", "exploreOff"];
 
 // What Explore and Vary may change. A group the listener switches off is left as it is.
 const EXPLORE_GROUPS = [
@@ -14,6 +11,7 @@ const EXPLORE_GROUPS = [
   ["filter", "Filter"],
   ["distortion", "Distortion"],
   ["space", "Space"],
+  ["drums", "Drums"],
   ["modulation", "Modulation"],
   ["pitch", "Pitch moves"],
   ["volume", "Volume moves"],
@@ -30,6 +28,7 @@ function groupOf(key) {
   if (key.startsWith("filter")) return "filter";
   if (key.startsWith("dist")) return "distortion";
   if (key.startsWith("pal") || /^v[A-Z]/.test(key)) return "picture";
+  if (key === "bpm" || key.startsWith("drum")) return "drums";
   return "space"; // width, pan, reverb, breath
 }
 const LOG_KEYS = new Set(["eqQ", "lowCut", "highCut", "filterFreq", "distTone", "breathRate"]);
@@ -102,6 +101,8 @@ function randomSound(choices = null) {
       if (!allowed(groupOf(k))) n[k] = clone(S[k]);
     }
   }
+  // Drift keeps the drums it found: strokes don't glide.
+  n.drums = choices || !allowed("drums") ? clone(S.drums || []) : randomDrums(n);
   if (!allowed("resonances") || (choices && !allowed("pitch"))) n.resonators = clone(S.resonators);
   if (!allowed("modulation")) n.mods = clone(S.mods);
   else if (choices) n.mods = choices.modulation ? randomDriftMods(n) : [];
@@ -111,26 +112,80 @@ function randomSound(choices = null) {
 }
 
 /** Small moves around the current sound. */
+// How far Vary moves, as a share of each control's travel: enough to hear, not a new sound.
+const VARY = 0.12;
+
 function nearbySound() {
   const n = clone(S);
   for (const [k, [lo, hi, log]] of Object.entries(TARGETS)) {
     if (KEEP.includes(k) || k.startsWith("v") || typeof n[k] !== "number" || !allowed(groupOf(k))) continue;
-    n[k] = log ? clamp(n[k] * Math.pow(hi / lo, gauss() * 0.04), lo, hi) : clamp(n[k] + gauss() * 0.05 * (hi - lo), lo, hi);
+    n[k] = log ? clamp(n[k] * Math.pow(hi / lo, gauss() * VARY * 0.8), lo, hi) : clamp(n[k] + gauss() * VARY * (hi - lo), lo, hi);
   }
-  if (allowed("tone")) n.eq = n.eq.map((v) => Math.round(clamp(v + gauss() * 1.2, -S.eqRange, S.eqRange) * 10) / 10);
+  if (allowed("tone")) n.eq = n.eq.map((v) => Math.round(clamp(v + gauss() * 2.5, -S.eqRange, S.eqRange) * 10) / 10);
   if (allowed("modulation")) {
     for (const m of n.mods) {
-      m.rate = clamp(m.rate * Math.pow(2, gauss() * 0.25), 0.01, allowed("fast") ? 8 : Math.max(m.rate, FAST));
-      m.depth = clamp(m.depth + gauss() * 0.05, 0, 1);
+      if (m.sync > 0) continue;
+      m.rate = clamp(m.rate * Math.pow(2, gauss() * 0.5), 0.01, allowed("fast") ? 8 : Math.max(m.rate, FAST));
+      m.depth = clamp(m.depth + gauss() * VARY, 0, 1);
+    }
+    // Now and then one movement is swapped for another.
+    if (n.mods.length && chance(0.35)) {
+      const fresh = randomGestures(n, n.filterMode !== "off", n.distMode !== "off").find((m) => !m.target.startsWith("mod"));
+      if (fresh) {
+        const old = pick(n.mods.filter((m) => !m.target.startsWith("mod")).concat(n.mods[0]));
+        Object.assign(old, { ...fresh, id: old.id });
+      }
     }
   }
   if (allowed("resonances")) {
     for (const r of n.resonators) {
-      for (const key of ["mix", "feedback", "bright", "detune"]) r[key] = clamp(r[key] + gauss() * 0.05, 0, 1);
-      if (allowed("pitch") && chance(0.15)) r.root = clamp(r.root * Math.pow(2, pick([-7, -5, 5, 7]) / 12), 27.5, 880);
+      for (const key of ["mix", "feedback", "bright", "detune"]) r[key] = clamp(r[key] + gauss() * VARY, 0, 1);
+      if (allowed("pitch") && chance(0.3)) r.root = clamp(r.root * Math.pow(2, pick([-7, -5, 5, 7]) / 12), 27.5, 880);
+    }
+  }
+  if (allowed("drums")) {
+    for (const d of n.drums || []) {
+      for (const key of ["tone", "bend", "hardness", "strike", "slap", "body", "bass", "drive", "loose", "spread", "send"]) d[key] = clamp(d[key] + gauss() * VARY, 0, 1);
+      d.decay = clamp(d.decay * Math.pow(2, gauss() * 0.4), 0.2, 12);
+      if (allowed("pitch")) d.pitch = clamp(d.pitch * Math.pow(2, gauss() * 2 / 12), 20, 160);
     }
   }
   return n;
+}
+
+/** Big drums, sometimes: deep, long, in a large hall, with a pattern of their own. */
+function randomDrums(n) {
+  if (!chance(0.45)) return [];
+  n.bpm = Math.round(between(60, 112));
+  n.drumHallMix = between(0.5, 0.85);
+  n.drumHallSize = between(0.7, 1);
+  n.drumHallDecay = between(4, 10);
+  n.drumHallDamp = between(0.3, 0.6);
+  n.drumHallPredelay = between(20, 80);
+  const count = pick([1, 1, 1, 2, 2, 3]);
+  const base = logBetween(28, 70);
+  return Array.from({ length: count }, (_, k) => ({
+    ...DRUM_DEFAULTS,
+    id: k + 1,
+    pitch: clamp(base * [1, 1.5, 1.25][k], 20, 160),
+    decay: between(2, 6),
+    tone: between(0.1, 0.5),
+    bass: between(0.3, 0.8),
+    bend: between(0.05, 0.4),
+    hardness: between(0.2, 0.7),
+    strike: between(0.3, 0.7),
+    slap: between(0.2, 0.6),
+    body: between(0.3, 0.7),
+    drive: between(0.2, 0.7),
+    ensemble: pick([3, 4, 5, 6, 6, 8]),
+    loose: between(0.2, 0.6),
+    spread: between(0.4, 0.9),
+    send: between(0.5, 0.9),
+    level: between(0.6, 0.9),
+    pan: [0, -0.45, 0.45][k],
+    // The deepest drum keeps the slow pulse; the others answer between its strokes.
+    every: k === 0 ? pick([2, 4, 4, 8]) : pick([1, 2, 0.5, 4]),
+  }));
 }
 
 /** Palette families: from one hue to the whole rainbow. */
@@ -186,6 +241,10 @@ function randomGestures(n, filt, dist) {
     [1, () => ({ target: "color", shape: pick(["perlin", "smooth", "sine"]), rate: logBetween(0.03, 0.5), depth: between(0.2, 0.6) })],
     [dist ? 1.5 : 0, () => ({ target: "distDrive", shape: pick(["perlin", "smooth", "sine", "steps"]), rate: logBetween(0.05, 2), depth: between(0.2, 0.5) })],
     [1, () => ({ target: "breathDepth", shape: "perlin", rate: logBetween(0.03, 0.2), depth: between(0.2, 0.6), polarity: "up" })],
+    // Drums: a swelling hall, a darker or brighter skin, a pitch that sinks over the bars.
+    [n.drums?.length ? 1.5 : 0, () => ({ target: "drumHallMix", shape: pick(["perlin", "sine"]), rate: 0.1, sync: pick([8, 16]), depth: between(0.15, 0.4) }), "drums"],
+    [n.drums?.length ? 1.5 : 0, () => ({ target: `drum${pick(n.drums).id}.tone`, shape: pick(["steps", "perlin", "triangle"]), rate: 0.2, sync: pick([2, 4, 8]), depth: between(0.15, 0.4) }), "drums"],
+    [n.drums?.length && allowed("drums") ? 1 : 0, () => ({ target: `drum${pick(n.drums).id}.pitch`, shape: pick(["saw", "steps", "perlin"]), rate: 0.1, sync: pick([4, 8, 16]), depth: between(0.04, 0.12) }), "pitch"],
     // Picture.
     [isColourTheme() ? 1.5 : 0, () => ({ target: "palHue", shape: pick(["perlin", "saw", "smooth"]), rate: logBetween(0.02, 0.3), depth: between(0.1, 0.5) }), "picture"],
     [0.8, () => ({ target: "vTwist", shape: "perlin", rate: logBetween(0.05, 0.5), depth: between(0.2, 0.5) }), "picture"],
@@ -221,6 +280,7 @@ function morphTo(target, ms = 1500, remember = true) {
   const from = clone(S);
   for (const k of Object.keys(target)) if (typeof target[k] !== "number" && k !== "eq") S[k] = clone(target[k]);
   renderMods();
+  renderDrums();
   refreshModFlags();
   const id = (morphId = {});
   tween(ms, easeInOut, (e) => {
@@ -237,6 +297,12 @@ function morphTo(target, ms = 1500, remember = true) {
       if (!a || !b) return;
       for (const key of ["mix", "feedback", "bright", "detune"]) r[key] = lerp(a[key], b[key], e);
       r.root = Math.exp(lerp(Math.log(a.root), Math.log(b.root), e));
+    });
+    // Drums present on both sides glide too.
+    (S.drums || []).forEach((d, i) => {
+      const a = (from.drums || []).find((x) => x.id === d.id), b = target.drums?.[i];
+      if (!a || !b) return;
+      for (const key of Object.keys(b)) if (typeof b[key] === "number" && key !== "id" && key !== "every") d[key] = lerp(a[key], b[key], e);
     });
     syncDisplay();
     refreshAll(true);

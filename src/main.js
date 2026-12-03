@@ -13,15 +13,18 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 const easeInOut = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
 const easeOut = (k) => 1 - Math.pow(1 - k, 3);
 
-/** Call `step(eased progress)` once per frame for `ms`; stop early if it returns false. */
+/**
+ * Call `step(eased progress)` about 60 times a second for `ms`; stop early if it returns false.
+ * A timer rather than animation frames: a glide must finish even when frames are slowed or the window is hidden.
+ */
 function tween(ms, ease, step) {
   const t0 = performance.now();
   const tick = () => {
     const k = clamp((performance.now() - t0) / ms, 0, 1);
     if (step(ease(k)) === false) return;
-    if (k < 1) requestAnimationFrame(tick);
+    if (k < 1) setTimeout(tick, 16);
   };
-  requestAnimationFrame(tick);
+  setTimeout(tick, 0);
 }
 
 /** Pointer drag with capture: `start(e)` on press, `move(e)` while held, `end()` on release. */
@@ -124,22 +127,21 @@ function markSoundEdited() {
   renderPresetList();
 }
 
-/** Send S to the engine, at most once per frame (frames pause while hidden). `custom` marks the sound as edited. */
+/**
+ * Send S to the engine, at most about 60 times a second. A timer, not animation
+ * frames: those slow down or stop when the picture is throttled or hidden. `custom` marks the sound as edited.
+ */
 function sendSettings(custom = true) {
   if (custom) {
     stopDrift();
     markSoundEdited();
   }
-  if (document.hidden) {
-    bridge.invoke("set_settings", { settings: S });
-    return;
-  }
   if (sendQueued) return;
   sendQueued = true;
-  requestAnimationFrame(() => {
+  setTimeout(() => {
     sendQueued = false;
     bridge.invoke("set_settings", { settings: S });
-  });
+  }, 16);
 }
 
 // Drift publishes on its timer because animation frames pause when minimized.
@@ -1213,7 +1215,7 @@ async function pollMeter() {
 function frame(now) {
   frameId = 0;
   frameTimer = 0;
-  const fps = MOTION_FPS[S.motion] ?? 12;
+  const fps = MOTION_FPS[S.motion] ?? 30;
   const busy = now - lastInput < 1500 || drift || isOpen("mods");
   if (idle(now)) frameTimer = setTimeout(() => frame(performance.now()), IDLE_MS);
   else if (fps < 60 && !busy) frameTimer = setTimeout(() => frame(performance.now()), 1000 / fps);
