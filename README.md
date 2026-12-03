@@ -52,8 +52,8 @@ With the window open, **Settings → Picture → Motion** chooses how often the 
 | Motion | Frames a second | CPU |
 |---|---|---|
 | Fluid | 60 | ~65% |
-| Normal (default) | 30 | ~43% |
-| Calm | 12 | ~21% |
+| Normal | 30 | ~43% |
+| Calm (default) | 12 | ~21% |
 | Still | 1 | ~1% |
 
 A picture that moves can't be free: if you want Rumor to cost nothing, choose Still, or minimise the window.

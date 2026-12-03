@@ -330,7 +330,7 @@ impl Default for Settings {
             mods: Vec::new(),
             theme: "light".into(),
             explore_off: Vec::new(),
-            motion: "normal".into(),
+            motion: "calm".into(),
             pal_hue: 350.0,
             pal_span: 280.0,
             pal_sat: 0.88,

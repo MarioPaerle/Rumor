@@ -1213,7 +1213,7 @@ async function pollMeter() {
 function frame(now) {
   frameId = 0;
   frameTimer = 0;
-  const fps = MOTION_FPS[S.motion] ?? 30;
+  const fps = MOTION_FPS[S.motion] ?? 12;
   const busy = now - lastInput < 1500 || drift || isOpen("mods");
   if (idle(now)) frameTimer = setTimeout(() => frame(performance.now()), IDLE_MS);
   else if (fps < 60 && !busy) frameTimer = setTimeout(() => frame(performance.now()), 1000 / fps);
