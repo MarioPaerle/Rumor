@@ -919,6 +919,12 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
             row(ui, s, "Breath", &p.breath_depth);
             row(ui, s, "Breath period", &p.breath_period);
         });
+        section(ui, "Distortion", |ui| {
+            row(ui, s, "Type", &p.dist_mode);
+            row(ui, s, "Drive", &p.dist_drive);
+            row(ui, s, "Tone", &p.dist_tone);
+            row(ui, s, "Mix", &p.dist_mix);
+        });
 
         let ui = &mut cols[1];
         section(ui, "Resonance", |ui| {
@@ -954,12 +960,6 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
             row(ui, s, "Type", &p.filter_mode);
             row(ui, s, "Frequency", &p.filter_freq);
             row(ui, s, "Resonance", &p.filter_res);
-        });
-        section(ui, "Distortion", |ui| {
-            row(ui, s, "Type", &p.dist_mode);
-            row(ui, s, "Drive", &p.dist_drive);
-            row(ui, s, "Tone", &p.dist_tone);
-            row(ui, s, "Mix", &p.dist_mix);
         });
     });
 }
