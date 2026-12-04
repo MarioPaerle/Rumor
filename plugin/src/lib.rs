@@ -1231,7 +1231,7 @@ impl Engine {
 // ------------------------------------------------------------------ window
 
 const WIDTH: f32 = 1010.0;
-const HEIGHT: f32 = 760.0;
+const HEIGHT: f32 = 860.0;
 const INK: egui::Color32 = egui::Color32::from_rgb(17, 17, 17);
 const GREY: egui::Color32 = egui::Color32::from_rgb(150, 150, 150);
 const FAINT: egui::Color32 = egui::Color32::from_rgb(222, 222, 222);
@@ -1398,6 +1398,131 @@ fn rule(ui: &mut egui::Ui) {
     let r = ui.available_rect_before_wrap();
     ui.painter().line_segment([egui::pos2(r.left(), r.top()), egui::pos2(r.right(), r.top())], egui::Stroke::new(1.0, FAINT));
     ui.add_space(8.0);
+}
+
+// ------------------------------------------------------------------ playing from the window
+
+/// What the window's keyboard is doing: the note under the mouse, the computer
+/// keys held down, and the octave they play in.
+struct Play {
+    mouse: Option<u8>,
+    held: Vec<(egui::Key, u8)>,
+    octave: i32,
+}
+
+impl Default for Play {
+    fn default() -> Self {
+        Play { mouse: None, held: Vec::new(), octave: 3 }
+    }
+}
+
+impl Play {
+    fn lowest(&self) -> u8 {
+        (12 * (self.octave + 1)).clamp(0, 108) as u8
+    }
+    fn sounding(&self, note: u8) -> bool {
+        self.mouse == Some(note) || self.held.iter().any(|(_, n)| *n == note)
+    }
+}
+
+/// The computer keyboard as a piano, as in most DAWs: A W S E D F T G Y H U J K O L P,
+/// with Z and X for an octave down and up.
+const KEYMAP: [(egui::Key, u8); 16] = [
+    (egui::Key::A, 0),
+    (egui::Key::W, 1),
+    (egui::Key::S, 2),
+    (egui::Key::E, 3),
+    (egui::Key::D, 4),
+    (egui::Key::F, 5),
+    (egui::Key::T, 6),
+    (egui::Key::G, 7),
+    (egui::Key::Y, 8),
+    (egui::Key::H, 9),
+    (egui::Key::U, 10),
+    (egui::Key::J, 11),
+    (egui::Key::K, 12),
+    (egui::Key::O, 13),
+    (egui::Key::L, 14),
+    (egui::Key::P, 15),
+];
+
+fn computer_keys(ctx: &egui::Context, keys: &Keys, play: &mut Play) {
+    let events = ctx.input(|i| i.events.clone());
+    for event in events {
+        let egui::Event::Key { key, pressed, repeat, .. } = event else { continue };
+        if repeat {
+            continue;
+        }
+        if pressed && key == egui::Key::Z {
+            play.octave = (play.octave - 1).max(0);
+        } else if pressed && key == egui::Key::X {
+            play.octave = (play.octave + 1).min(7);
+        } else if let Some(&(_, step)) = KEYMAP.iter().find(|(k, _)| *k == key) {
+            if pressed {
+                if !play.held.iter().any(|(k, _)| *k == key) {
+                    let note = play.lowest().saturating_add(step).min(127);
+                    play.held.push((key, note));
+                    keys.send(note, true);
+                }
+            } else if let Some(i) = play.held.iter().position(|(k, _)| *k == key) {
+                let (_, note) = play.held.remove(i);
+                keys.send(note, false);
+            }
+        }
+    }
+}
+
+/// Two octaves of keys to play with the mouse; drag across them for a glissando.
+fn piano(ui: &mut egui::Ui, keys: &Keys, play: &mut Play) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        ui.label(bold("Play"));
+        ui.label(egui::RichText::new(caps(&format!("keys A to K · Z X octave · C{}", play.octave))).size(8.5).color(GREY));
+    });
+    ui.add_space(4.0);
+    let (white_w, white_h) = (27.0, 64.0);
+    let whites = 15;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(white_w * whites as f32, white_h), egui::Sense::click_and_drag());
+    let painter = ui.painter_at(rect.expand(1.0));
+    let low = play.lowest();
+    // Semitone of each white key within an octave, and which whites have a black key after them.
+    const WHITE: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
+    let white_note = |i: usize| low + 12 * (i / 7) as u8 + WHITE[i % 7];
+    let has_black = |i: usize| matches!(i % 7, 0 | 1 | 3 | 4 | 5);
+    let black_rect = |i: usize| {
+        let x = rect.left() + (i + 1) as f32 * white_w - white_w * 0.3;
+        egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(white_w * 0.6, white_h * 0.6))
+    };
+    for i in 0..whites {
+        let r = egui::Rect::from_min_size(egui::pos2(rect.left() + i as f32 * white_w, rect.top()), egui::vec2(white_w, white_h));
+        let fill = if play.sounding(white_note(i)) { FAINT } else { egui::Color32::WHITE };
+        painter.rect(r, 0.0, fill, egui::Stroke::new(1.0, INK), egui::StrokeKind::Inside);
+    }
+    for i in 0..whites - 1 {
+        if has_black(i) {
+            let note = white_note(i) + 1;
+            let fill = if play.sounding(note) { GREY } else { INK };
+            painter.rect_filled(black_rect(i), 0.0, fill);
+        }
+    }
+    // Which key is under the pointer: black keys sit on top.
+    let under = response.interact_pointer_pos().filter(|p| rect.contains(*p)).map(|p| {
+        (0..whites - 1)
+            .find(|&i| has_black(i) && black_rect(i).contains(p))
+            .map(|i| white_note(i) + 1)
+            .unwrap_or_else(|| white_note((((p.x - rect.left()) / white_w) as usize).min(whites - 1)))
+    });
+    let down = response.is_pointer_button_down_on() || response.dragged();
+    let now = if down { under } else { None };
+    if now != play.mouse {
+        if let Some(old) = play.mouse {
+            keys.send(old, false);
+        }
+        if let Some(new) = now {
+            keys.send(new, true);
+        }
+        play.mouse = now;
+    }
 }
 
 const SHAPES: [(Shape, &str); 7] = [
@@ -1691,11 +1816,41 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
 pub struct Rumor {
     params: Arc<RumorParams>,
     engine: Option<Engine>,
+    /// Notes played in the window, waiting for the audio thread.
+    keys: Arc<Keys>,
 }
 
 impl Default for Rumor {
     fn default() -> Self {
-        Rumor { params: Arc::new(RumorParams::default()), engine: None }
+        Rumor { params: Arc::new(RumorParams::default()), engine: None, keys: Arc::new(Keys::default()) }
+    }
+}
+
+/// Notes from the window's keyboard (mouse or computer keys): (note, pressed).
+/// The audio thread only ever tries the lock, so it never waits on the window.
+#[derive(Default)]
+struct Keys {
+    queue: std::sync::Mutex<Vec<(u8, bool)>>,
+}
+
+impl Keys {
+    /// Hand the notes played in the window to the engine (audio thread).
+    fn play(&self, engine: &mut Engine, p: &RumorParams) {
+        if let Ok(mut played) = self.queue.try_lock() {
+            for (note, on) in played.drain(..) {
+                if on {
+                    engine.note_on(p, note, 0.8);
+                } else {
+                    engine.note_off(p, note);
+                }
+            }
+        }
+    }
+
+    fn send(&self, note: u8, on: bool) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.push((note, on));
+        }
     }
 }
 
@@ -1724,10 +1879,16 @@ impl Plugin for Rumor {
 
     fn editor(&mut self, _executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         let params = self.params.clone();
-        create_egui_editor(self.params.editor_state.clone(), (), |ctx, _| paper(ctx), move |ctx, setter, _| {
+        let keys = self.keys.clone();
+        create_egui_editor(self.params.editor_state.clone(), Play::default(), |ctx, _| paper(ctx), move |ctx, setter, play| {
+            computer_keys(ctx, &keys, play);
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(egui::Color32::WHITE).inner_margin(18.0))
-                .show(ctx, |ui| panel(ui, &params, setter));
+                .show(ctx, |ui| {
+                    panel(ui, &params, setter);
+                    rule(ui);
+                    piano(ui, &keys, play);
+                });
         })
     }
 
@@ -1740,6 +1901,7 @@ impl Plugin for Rumor {
         let Some(engine) = self.engine.as_mut() else {
             return ProcessStatus::Normal;
         };
+        self.keys.play(engine, &self.params);
         while let Some(event) = context.next_event() {
             match event {
                 NoteEvent::NoteOn { note, velocity, .. } => engine.note_on(&self.params, note, velocity),
@@ -1909,6 +2071,19 @@ mod tests {
             lfo0_depth: unit("depth", depth),
             ..with(NoteMode::Off, false)
         }
+    }
+
+    #[test]
+    fn notes_played_in_the_window_sound() {
+        let p = RumorParams::default();
+        let (keys, mut e) = (Keys::default(), Engine::new(SR));
+        keys.send(60, true);
+        keys.play(&mut e, &p);
+        assert!(rms(&run(&mut e, &p, 0.4)) > 0.02, "the key sounds");
+        keys.send(60, false);
+        keys.play(&mut e, &p);
+        run(&mut e, &p, 3.0);
+        assert!(e.voices.iter().all(|v| !v.sounding()), "and stops");
     }
 
     #[test]
