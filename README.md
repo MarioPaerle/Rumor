@@ -66,7 +66,7 @@ A picture that moves can't be free: if you want Rumor to cost nothing, choose St
 
 ## As a plugin
 
-`plugin/` is a lighter Rumor for your DAW or Carla, as VST3 and CLAP: white and pink noise tuned into notes by resonances, with the app's equaliser and knobs, a drive and a room, and no drums, rhythms, harmony or chord types. Play it from a keyboard **mono** (legato, with an optional slide) or **poly** (eight voices), shaped by an **attack, hold, decay, sustain, release** envelope, or leave it as a **drone**. Its window is the app's console without the waveform. With eight voices it runs about a hundred times faster than real time.
+`plugin/` is Rumor for your DAW or Carla, as VST3 and CLAP: white and pink noise tuned into notes by resonances, with the app's equaliser, filter, distortion, breath and space, and four LFOs (periodic, random, Perlin, with the same control over their randomness) that you can build by hand or roll at random, and that can move one another. No drums, rhythms, harmony or chord types. Play it from a keyboard **mono** (legato, with an optional slide) or **poly** (eight voices), shaped by an **attack, hold, decay, sustain, release** envelope, or leave it as a **drone**. Its window is the app's console without the waveform. With eight voices, four LFOs and every effect on it runs about fifty times faster than real time.
 
 ```bash
 cd plugin
