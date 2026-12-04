@@ -897,6 +897,40 @@ struct Control {
     env: EnvRates,
     /// With notes, the plain noise follows the loudest voice too.
     gated: bool,
+    /// The Volume knob alone (the leveller leaves it out).
+    knob: f32,
+    /// A note is held past its attack (or the drone sounds): the leveller learns.
+    steady: bool,
+}
+
+/// Evens out the average loudness of different sounds: it measures the output
+/// slowly (a few seconds, so rhythms, volume LFOs and attacks stay as they are)
+/// while notes are held, leaves the Volume knob out, and moves the gain gently.
+struct Leveller {
+    ms: f32,
+    gain: f32,
+    learn: f32,
+    follow: f32,
+}
+
+/// The level every sound is brought to (mean square), the default sound's own.
+const LEVEL: f32 = 0.015;
+
+impl Leveller {
+    fn new(sr: f32) -> Self {
+        Leveller { ms: LEVEL, gain: 1.0, learn: 1.0 / (3.0 * sr), follow: 1.0 / (1.0 * sr) }
+    }
+
+    #[inline]
+    fn next(&mut self, l: f32, r: f32, knob: f32, steady: bool) -> f32 {
+        if steady {
+            let e = (l * l + r * r) * 0.5 / (knob * knob).max(1e-8);
+            self.ms += (e - self.ms) * self.learn;
+        }
+        let target = (LEVEL / self.ms.max(1e-9)).sqrt().clamp(0.1, 4.0);
+        self.gain += (target - self.gain) * self.follow;
+        self.gain
+    }
 }
 
 struct Engine {
@@ -932,6 +966,7 @@ struct Engine {
     reverb: Reverb,
     breath_phase: f32,
     volume: Glide,
+    level: Leveller,
     colour: Glide,
     width: Glide,
     pan: Glide,
@@ -977,6 +1012,7 @@ impl Engine {
             reverb: Reverb::new(sr),
             breath_phase: 0.0,
             volume: Glide::new(0.0, sr, 0.04),
+            level: Leveller::new(sr),
             colour: Glide::new(1.0, sr, 0.15),
             width: Glide::new(0.85, sr, 0.04),
             pan: Glide::new(0.0, sr, 0.04),
@@ -1202,6 +1238,8 @@ impl Engine {
             breath_inc: 1.0 / (p.breath_period.value() * sr),
             env,
             gated: mode != NoteMode::Off,
+            knob: p.volume.value() * 1.6,
+            steady: mode == NoteMode::Off || self.voices.iter().any(|v| matches!(v.stage, Stage::Hold | Stage::Decay)),
         }
     }
 
@@ -1323,7 +1361,9 @@ impl Engine {
         // Equal-power balance and volume.
         let th = (self.pan.next(c.pan) + 1.0) * FRAC_PI_4;
         let vol = self.volume.next(c.volume);
-        (soft_clip(l * th.cos() * SQRT_2 * vol), soft_clip(r * th.sin() * SQRT_2 * vol))
+        let (l, r) = (l * th.cos() * SQRT_2 * vol, r * th.sin() * SQRT_2 * vol);
+        let g = self.level.next(l, r, c.knob, c.steady);
+        (soft_clip(l * g), soft_clip(r * g))
     }
 }
 
@@ -1912,11 +1952,6 @@ fn explore(setter: &ParamSetter, p: &RumorParams) {
     set(setter, &p.sustain, d.between(0.45, 0.95));
     set(setter, &p.bright, d.between(0.2, 0.85));
     set(setter, &p.detune, d.between(0.0, 0.5));
-    set(setter, &p.chord, d.pick(&[
-        Chord::Octave, Chord::Fifth, Chord::Fifth, Chord::Minor, Chord::Minor, Chord::Minor,
-        Chord::Sus, Chord::Sus, Chord::Cluster, Chord::Major, Chord::Seventh, Chord::Unison,
-    ]));
-    set(setter, &p.res_count, d.pick(&[1, 1, 2, 2, 2, 3, 3, 4]));
     set(setter, &p.filter_mode, if d.chance(0.55) {
         d.pick(&[FilterMode::Lp, FilterMode::Lp, FilterMode::Lp, FilterMode::Lp, FilterMode::Bp, FilterMode::Hp])
     } else {
@@ -2574,6 +2609,35 @@ mod tests {
         }
         b.update_at(&p, 0.002, 120.0, Some(5.0));
         assert!((b.out[0] + 1.0).abs() < 1e-4, "a quarter-note saw restarts on the beat: {}", b.out[0]);
+    }
+
+    #[test]
+    fn different_sounds_settle_to_about_the_same_loudness() {
+        let quiet = RumorParams { colour: unit("Colour", 0.1), reverb_mix: unit("Reverb", 0.0), ..with(NoteMode::Poly, false) };
+        let mut loud = RumorParams { reverb_mix: unit("Reverb", 0.6), ..lfo(Target::Volume, Shape::Saw, 3.5, 0.6) };
+        loud.notes = EnumParam::new("Notes", NoteMode::Poly);
+        loud.eq0 = FloatParam::new("EQ 31 Hz", 9.0, FloatRange::Linear { min: -12.0, max: 12.0 });
+        loud.eq1 = FloatParam::new("EQ 63 Hz", 9.0, FloatRange::Linear { min: -12.0, max: 12.0 });
+        loud.eq2 = FloatParam::new("EQ 125 Hz", 7.0, FloatRange::Linear { min: -12.0, max: 12.0 });
+        let level = |p: &RumorParams, learn: bool| {
+            let mut e = Engine::new(SR);
+            if !learn {
+                e.level.learn = 0.0;
+            }
+            for n in [45, 52] {
+                e.note_on(p, n, 1.0);
+            }
+            run(&mut e, p, 12.0);
+            println!("settled mean square {}", e.level.ms);
+            rms(&run(&mut e, p, 4.0))
+        };
+        let (q0, l0) = (level(&quiet, false), level(&loud, false));
+        let (q1, l1) = (level(&quiet, true), level(&loud, true));
+        let db = |a: f32, b: f32| 20.0 * (a / b).log10();
+        println!("without: {:.1} dB apart, with: {:.1} dB apart", db(l0, q0).abs(), db(l1, q1).abs());
+        assert!(db(l1, q1).abs() < 2.5 && db(l1, q1).abs() < db(l0, q0).abs());
+        let def = RumorParams::default();
+        println!("default sound changes by {:.1} dB", db(level(&def, true), level(&def, false)));
     }
 
     fn lfo(target: Target, shape: Shape, rate: f32, depth: f32) -> RumorParams {
