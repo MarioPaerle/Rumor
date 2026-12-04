@@ -8,6 +8,8 @@
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui, EguiState};
 use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 // The same signal processing as the app, so the plugin sounds the same.
@@ -381,6 +383,16 @@ struct RumorParams {
     chord: EnumParam<Chord>,
     #[id = "\u{54}"] // how many resonances
     res_count: IntParam,
+    #[id = "\u{55}"] // tempo when the host gives none
+    bpm: FloatParam,
+    #[id = "\u{56}"] // LFO 1 synced to the tempo
+    lfo0_sync: BoolParam,
+    #[id = "\u{57}"] // LFO 2 synced
+    lfo1_sync: BoolParam,
+    #[id = "\u{58}"] // LFO 3 synced
+    lfo2_sync: BoolParam,
+    #[id = "\u{59}"] // LFO 4 synced
+    lfo3_sync: BoolParam,
 }
 
 /// One LFO's parameters, borrowed together.
@@ -395,6 +407,7 @@ struct LfoParams<'a> {
     jitter: &'a FloatParam,
     glide: &'a FloatParam,
     chance: &'a FloatParam,
+    sync: &'a BoolParam,
 }
 
 impl Default for RumorParams {
@@ -504,6 +517,13 @@ impl Default for RumorParams {
             lfo3_chance: unit("LFO 4 chance", 1.0),
             chord: EnumParam::new("Chord", Chord::Unison),
             res_count: IntParam::new("Resonances", 2, IntRange::Linear { min: 1, max: COMBS as i32 }),
+            bpm: FloatParam::new("BPM", 120.0, FloatRange::Linear { min: 40.0, max: 240.0 })
+                .with_step_size(1.0)
+                .with_value_to_string(Arc::new(|v| format!("{v:.0}"))),
+            lfo0_sync: BoolParam::new("LFO 1 sync", false),
+            lfo1_sync: BoolParam::new("LFO 2 sync", false),
+            lfo2_sync: BoolParam::new("LFO 3 sync", false),
+            lfo3_sync: BoolParam::new("LFO 4 sync", false),
         }
     }
 }
@@ -515,10 +535,10 @@ impl RumorParams {
 
     fn lfo(&self, k: usize) -> LfoParams<'_> {
         match k {
-            0 => LfoParams { on: &self.lfo0_on, target: &self.lfo0_target, shape: &self.lfo0_shape, rate: &self.lfo0_rate, depth: &self.lfo0_depth, polarity: &self.lfo0_polarity, walk: &self.lfo0_walk, jitter: &self.lfo0_jitter, glide: &self.lfo0_glide, chance: &self.lfo0_chance },
-            1 => LfoParams { on: &self.lfo1_on, target: &self.lfo1_target, shape: &self.lfo1_shape, rate: &self.lfo1_rate, depth: &self.lfo1_depth, polarity: &self.lfo1_polarity, walk: &self.lfo1_walk, jitter: &self.lfo1_jitter, glide: &self.lfo1_glide, chance: &self.lfo1_chance },
-            2 => LfoParams { on: &self.lfo2_on, target: &self.lfo2_target, shape: &self.lfo2_shape, rate: &self.lfo2_rate, depth: &self.lfo2_depth, polarity: &self.lfo2_polarity, walk: &self.lfo2_walk, jitter: &self.lfo2_jitter, glide: &self.lfo2_glide, chance: &self.lfo2_chance },
-            _ => LfoParams { on: &self.lfo3_on, target: &self.lfo3_target, shape: &self.lfo3_shape, rate: &self.lfo3_rate, depth: &self.lfo3_depth, polarity: &self.lfo3_polarity, walk: &self.lfo3_walk, jitter: &self.lfo3_jitter, glide: &self.lfo3_glide, chance: &self.lfo3_chance },
+            0 => LfoParams { on: &self.lfo0_on, target: &self.lfo0_target, shape: &self.lfo0_shape, rate: &self.lfo0_rate, depth: &self.lfo0_depth, polarity: &self.lfo0_polarity, walk: &self.lfo0_walk, jitter: &self.lfo0_jitter, glide: &self.lfo0_glide, chance: &self.lfo0_chance, sync: &self.lfo0_sync },
+            1 => LfoParams { on: &self.lfo1_on, target: &self.lfo1_target, shape: &self.lfo1_shape, rate: &self.lfo1_rate, depth: &self.lfo1_depth, polarity: &self.lfo1_polarity, walk: &self.lfo1_walk, jitter: &self.lfo1_jitter, glide: &self.lfo1_glide, chance: &self.lfo1_chance, sync: &self.lfo1_sync },
+            2 => LfoParams { on: &self.lfo2_on, target: &self.lfo2_target, shape: &self.lfo2_shape, rate: &self.lfo2_rate, depth: &self.lfo2_depth, polarity: &self.lfo2_polarity, walk: &self.lfo2_walk, jitter: &self.lfo2_jitter, glide: &self.lfo2_glide, chance: &self.lfo2_chance, sync: &self.lfo2_sync },
+            _ => LfoParams { on: &self.lfo3_on, target: &self.lfo3_target, shape: &self.lfo3_shape, rate: &self.lfo3_rate, depth: &self.lfo3_depth, polarity: &self.lfo3_polarity, walk: &self.lfo3_walk, jitter: &self.lfo3_jitter, glide: &self.lfo3_glide, chance: &self.lfo3_chance, sync: &self.lfo3_sync },
         }
     }
 }
@@ -625,6 +645,21 @@ struct Lfo {
 
 /// The modulators' offsets for this stretch, in each target's normalized travel
 /// (pitch in semitones). LFOs that move LFOs act a stretch later, as in the app.
+/// Cycle lengths an LFO locks to, in beats, and how they read.
+const DIVISIONS: [(f64, &str); 13] = [
+    (0.25, "1/16"), (0.5, "1/8"), (0.75, "3/16"), (1.0, "1/4"), (1.5, "3/8"), (2.0, "1/2"), (3.0, "3/4"),
+    (4.0, "1 bar"), (6.0, "1.5 bars"), (8.0, "2 bars"), (16.0, "4 bars"), (32.0, "8 bars"), (64.0, "16 bars"),
+];
+
+/// The division nearest (in ratio) to a free rate at this tempo.
+fn division(rate_hz: f32, bpm: f64) -> (f64, &'static str) {
+    let beats = bpm / 60.0 / (rate_hz.max(1e-4) as f64);
+    *DIVISIONS
+        .iter()
+        .min_by(|a, b| (a.0 / beats).ln().abs().partial_cmp(&(b.0 / beats).ln().abs()).unwrap())
+        .unwrap()
+}
+
 struct Mods {
     lfos: Vec<Lfo>,
     off: [f32; TARGETS],
@@ -651,7 +686,14 @@ impl Mods {
         }
     }
 
+    #[cfg(test)]
     fn update(&mut self, p: &RumorParams, dt: f32) {
+        self.update_at(p, dt, 120.0, None);
+    }
+
+    /// `beats` is the host's song position when it is playing: synced LFOs
+    /// then lock their phase to it, so they land on the beat.
+    fn update_at(&mut self, p: &RumorParams, dt: f32, bpm: f64, beats: Option<f64>) {
         self.off = [0.0; TARGETS];
         self.eq = [0.0; 10];
         self.pitch = 0.0;
@@ -664,12 +706,17 @@ impl Mods {
                 continue;
             }
             // Rate offsets are in octaves: full depth moves a rate three octaves each way.
-            let rate = (l.rate.value() * (self.rate_off[k] * 3.0).exp2()).clamp(0.002, 40.0);
+            let synced = l.sync.value();
+            let base = if synced { (bpm / 60.0 / division(l.rate.value(), bpm).0) as f32 } else { l.rate.value() };
+            let rate = (base * (self.rate_off[k] * 3.0).exp2()).clamp(0.002, 40.0);
             let depth = (l.depth.value() + self.depth_off[k]).clamp(0.0, 1.0);
             let shape = l.shape.value();
             let values = LfoValues { walk: l.walk.value(), jitter: l.jitter.value(), glide: l.glide.value(), chance: l.chance.value() };
             let lfo = &mut self.lfos[k];
-            lfo.phase = (lfo.phase + (rate * dt) as f64) % 1.0e6;
+            lfo.phase = match beats {
+                Some(b) if synced && self.rate_off[k] == 0.0 => b / division(l.rate.value(), bpm).0,
+                _ => (lfo.phase + (rate * dt) as f64) % 1.0e6,
+            };
             let channels = if target == Target::Eq { 10 } else { 1 };
             for c in 0..channels {
                 let spread = c as f64 * 0.137;
@@ -855,6 +902,9 @@ struct Control {
 struct Engine {
     sr: f32,
     mods: Mods,
+    /// Tempo in use and the host's song position (beats) while it plays.
+    bpm: f64,
+    beats: Option<f64>,
     src: [Source; 2],
     eq: [[Biquad; 10]; 2],
     eq_set: [f32; 10],
@@ -901,6 +951,8 @@ impl Engine {
         Engine {
             sr,
             mods: Mods::new(),
+            bpm: 120.0,
+            beats: None,
             src: [Source::new(0x9E37_79B9_7F4A_7C15), Source::new(0xD1B5_4A32_D192_ED03)],
             eq: [[Biquad::default(); 10]; 2],
             eq_set: [f32::NAN; 10],
@@ -1029,7 +1081,11 @@ impl Engine {
     /// return this stretch's targets.
     fn control(&mut self, p: &RumorParams) -> Control {
         let sr = self.sr;
-        self.mods.update(p, CONTROL as f32 / sr);
+        let dt = CONTROL as f32 / sr;
+        self.mods.update_at(p, dt, self.bpm, self.beats);
+        if let Some(b) = self.beats.as_mut() {
+            *b += self.bpm / 60.0 * dt as f64;
+        }
         let m = &self.mods;
 
         // Equaliser: only bands away from 0 dB run at all.
@@ -1274,7 +1330,7 @@ impl Engine {
 // ------------------------------------------------------------------ window
 
 const WIDTH: f32 = 1010.0;
-const HEIGHT: f32 = 860.0;
+const HEIGHT: f32 = 900.0;
 const INK: egui::Color32 = egui::Color32::from_rgb(17, 17, 17);
 const GREY: egui::Color32 = egui::Color32::from_rgb(150, 150, 150);
 const FAINT: egui::Color32 = egui::Color32::from_rgb(222, 222, 222);
@@ -1369,7 +1425,7 @@ fn knob<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, param: &P, label: &st
 
 /// The equaliser: ten vertical faders on a shared zero line, like the app's console.
 fn equaliser(ui: &mut egui::Ui, setter: &ParamSetter, p: &RumorParams) {
-    let (w, h) = (36.0, 140.0);
+    let (w, h) = (36.0, 120.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (i, param) in p.eq_params().iter().enumerate() {
@@ -1466,11 +1522,27 @@ struct Play {
     mouse: Option<u8>,
     held: Vec<(egui::Key, u8)>,
     octave: i32,
+    /// The last seconds of each LFO, for its scope.
+    traces: [VecDeque<f32>; LFOS],
+    sampled: std::time::Instant,
+    /// The preset library: the name being typed, the one loaded, the list.
+    preset_name: String,
+    preset: String,
+    presets: Vec<String>,
 }
 
 impl Default for Play {
     fn default() -> Self {
-        Play { mouse: None, held: Vec::new(), octave: 3 }
+        Play {
+            mouse: None,
+            held: Vec::new(),
+            octave: 3,
+            traces: Default::default(),
+            sampled: std::time::Instant::now(),
+            preset_name: String::new(),
+            preset: String::new(),
+            presets: presets::list(),
+        }
     }
 }
 
@@ -1552,6 +1624,9 @@ fn take_keyboard() {}
 fn computer_keys(ctx: &egui::Context, keys: &Keys, play: &mut Play) {
     if ctx.input(|i| i.pointer.any_pressed()) {
         take_keyboard();
+    }
+    if ctx.wants_keyboard_input() {
+        return;
     }
     let events = ctx.input(|i| i.events.clone());
     for event in events {
@@ -1643,14 +1718,21 @@ const SHAPES: [(Shape, &str); 7] = [
 
 /// One LFO: on/off, what it moves, its shape, speed and depth, and for the
 /// random shapes the character of their randomness.
-fn lfo_card(ui: &mut egui::Ui, setter: &ParamSetter, p: &RumorParams, k: usize) {
+fn lfo_card(ui: &mut egui::Ui, setter: &ParamSetter, p: &RumorParams, k: usize, trace: &VecDeque<f32>, keys: &Keys) {
     let l = p.lfo(k);
     ui.vertical(|ui| {
         ui.set_width(232.0);
         ui.horizontal(|ui| {
             ui.label(bold(&format!("LFO {}", k + 1)));
             toggle(ui, setter, l.on, "");
+            toggle(ui, setter, l.sync, "Sync");
+            if l.sync.value() {
+                let host = f32::from_bits(keys.host_bpm.load(Ordering::Relaxed));
+                let bpm = if host > 0.0 { host as f64 } else { p.bpm.value() as f64 };
+                ui.label(egui::RichText::new(division(l.rate.value(), bpm).1).size(8.5).color(INK));
+            }
         });
+        scope(ui, trace, l.on.value() && l.target.value() != Target::Off);
         let current = l.target.value();
         egui::ComboBox::from_id_salt(("target", k))
             .width(200.0)
@@ -1769,12 +1851,15 @@ fn randomize(setter: &ParamSetter, p: &RumorParams) {
         set(setter, l.target, gst.target);
         set(setter, l.shape, shape);
         set(setter, l.rate, d.log_between(gst.rate.0, gst.rate.1));
-        set(setter, l.depth, d.between(gst.depth.0, gst.depth.1));
+        let depth = d.between(gst.depth.0, gst.depth.1);
+        set(setter, l.depth, depth);
         set(setter, l.polarity, gst.polarity);
         set(setter, l.walk, if d.chance(0.5) { 1.0 } else { d.between(0.2, 0.6) });
         set(setter, l.jitter, if d.chance(0.5) { 0.0 } else { d.between(0.1, 0.5) });
         set(setter, l.glide, d.between(0.4, 1.0));
         set(setter, l.chance, d.between(0.6, 1.0));
+        // A strong movement of the volume is a rhythm: it locks to the tempo.
+        set(setter, l.sync, gst.target == Target::Volume && depth >= 0.3);
         // A movement needs its effect switched on to be heard.
         if gst.target == Target::FilterFreq && p.filter_mode.value() == FilterMode::Off {
             set(setter, &p.filter_mode, d.pick(&[FilterMode::Lp, FilterMode::Lp, FilterMode::Bp]));
@@ -1795,12 +1880,14 @@ fn randomize(setter: &ParamSetter, p: &RumorParams) {
         set(setter, l.rate, d.log_between(0.02, 0.15));
         set(setter, l.depth, d.between(0.2, 0.5));
         set(setter, l.polarity, Polarity::Both);
+        set(setter, l.sync, false);
         slot += 1;
     }
     for k in slot..LFOS {
         let l = p.lfo(k);
         set(setter, l.on, false);
         set(setter, l.target, Target::Off);
+        set(setter, l.sync, false);
     }
 }
 
@@ -1859,10 +1946,11 @@ fn clear_lfos(setter: &ParamSetter, p: &RumorParams) {
         let l = p.lfo(k);
         set(setter, l.on, false);
         set(setter, l.target, Target::Off);
+        set(setter, l.sync, false);
     }
 }
 
-fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
+fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter, play: &mut Play, keys: &Keys) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         ui.label(egui::RichText::new("Rumor").size(15.0).family(egui::FontFamily::Name("bold".into())));
@@ -1873,6 +1961,8 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
         ui.add_space(6.0);
         words(ui, s, &p.notes, &[(NoteMode::Off, "Drone"), (NoteMode::Mono, "Mono"), (NoteMode::Poly, "Poly")]);
         toggle(ui, s, &p.slide, "Slide");
+        ui.add_space(24.0);
+        preset_row(ui, p, s, play);
     });
     ui.add_space(10.0);
     // The console: colour and width, the equaliser, volume and pan, the cuts.
@@ -1967,14 +2057,186 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
         if link(ui, "Clear") {
             clear_lfos(s, p);
         }
+        ui.add_space(12.0);
+        tempo(ui, s, p, keys);
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         for k in 0..LFOS {
-            lfo_card(ui, s, p, k);
+            lfo_card(ui, s, p, k, &play.traces[k], keys);
         }
     });
+}
+
+
+// ------------------------------------------------------------------ presets
+
+/// The preset library: a preset is every parameter's plain value by name, as
+/// JSON. Rumor's own presets are built in; yours live in
+/// ~/Library/Audio/Presets/Rumor. Hosts like Carla 2.5 can't keep a VST3's
+/// sound, so this is where sounds are kept.
+mod presets {
+    use super::*;
+    use std::path::PathBuf;
+
+    const FACTORY: &[(&str, &str)] = &[("Pazzesco", include_str!("../presets/Pazzesco.json"))];
+
+    pub fn dir() -> PathBuf {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        home.join("Library/Audio/Presets/Rumor")
+    }
+
+    /// Built-in presets first, then yours, alphabetically.
+    pub fn list() -> Vec<String> {
+        let mut names: Vec<String> = FACTORY.iter().map(|(n, _)| n.to_string()).collect();
+        let mut mine: Vec<String> = std::fs::read_dir(dir())
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|_| e.path().extension().is_some_and(|x| x == "json")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        mine.sort_by_key(|n| n.to_lowercase());
+        for n in mine {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        names
+    }
+
+    fn text(name: &str) -> Option<String> {
+        std::fs::read_to_string(dir().join(format!("{name}.json")))
+            .ok()
+            .or_else(|| FACTORY.iter().find(|(n, _)| *n == name).map(|(_, t)| t.to_string()))
+    }
+
+    /// Every parameter's plain value, by name.
+    pub fn capture(p: &RumorParams) -> serde_json::Map<String, serde_json::Value> {
+        let mut values = serde_json::Map::new();
+        for (_, ptr, _) in p.param_map() {
+            let (name, plain) = unsafe { (ptr.name().to_string(), ptr.unmodulated_plain_value()) };
+            values.insert(name, serde_json::json!((plain * 1e4).round() / 1e4));
+        }
+        values
+    }
+
+    pub fn save(p: &RumorParams, name: &str) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir())?;
+        let doc = serde_json::json!({ "name": name, "values": capture(p) });
+        std::fs::write(dir().join(format!("{name}.json")), serde_json::to_string_pretty(&doc).unwrap_or_default())
+    }
+
+    /// Set every parameter from the preset; any it lacks go back to default.
+    pub fn load(setter: &ParamSetter, p: &RumorParams, name: &str) -> bool {
+        let Some(doc) = text(name).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else {
+            return false;
+        };
+        let Some(values) = doc.get("values").and_then(|v| v.as_object()) else {
+            return false;
+        };
+        apply(setter, p, values);
+        true
+    }
+
+    pub fn apply(setter: &ParamSetter, p: &RumorParams, values: &serde_json::Map<String, serde_json::Value>) {
+        for (_, ptr, _) in p.param_map() {
+            unsafe {
+                let normalized = match values.get(ptr.name()).and_then(|v| v.as_f64()) {
+                    Some(plain) => ptr.preview_normalized(plain as f32),
+                    None => ptr.default_normalized_value(),
+                };
+                setter.raw_context.raw_begin_set_parameter(ptr);
+                setter.raw_context.raw_set_parameter_normalized(ptr, normalized);
+                setter.raw_context.raw_end_set_parameter(ptr);
+            }
+        }
+    }
+}
+
+/// The preset row: pick one to load it; type a name and Save to keep the sound.
+fn preset_row(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter, play: &mut Play) {
+    ui.label(egui::RichText::new(caps("Preset")).size(8.5).color(GREY));
+    let shown = if play.preset.is_empty() { "—".to_string() } else { play.preset.clone() };
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt("preset")
+        .width(130.0)
+        .selected_text(egui::RichText::new(shown).size(11.0))
+        .show_ui(ui, |ui| {
+            for name in &play.presets {
+                if ui.selectable_label(*name == play.preset, name).clicked() {
+                    chosen = Some(name.clone());
+                }
+            }
+        });
+    if let Some(name) = chosen {
+        if presets::load(s, p, &name) {
+            play.preset = name;
+        }
+    }
+    ui.add(egui::TextEdit::singleline(&mut play.preset_name).hint_text("name").desired_width(110.0).font(egui::FontId::proportional(11.0)));
+    if link(ui, "Save") {
+        let name: String = play.preset_name.trim().chars().filter(|c| !matches!(c, '/' | '\\' | ':')).collect();
+        let name = if name.is_empty() { format!("Sound {}", play.presets.len() + 1) } else { name };
+        if presets::save(p, &name).is_ok() {
+            play.presets = presets::list();
+            play.preset = name;
+            play.preset_name.clear();
+        }
+    }
+}
+
+/// An LFO's last seconds, drawn as a line: what it is really doing, randomness
+/// and other LFOs' pushes included.
+fn scope(ui: &mut egui::Ui, trace: &VecDeque<f32>, on: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(220.0, 30.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let mid = rect.center().y;
+    painter.line_segment([egui::pos2(rect.left(), mid), egui::pos2(rect.right(), mid)], egui::Stroke::new(1.0, FAINT));
+    if !on || trace.len() < 2 {
+        return;
+    }
+    let step = rect.width() / (SCOPE - 1) as f32;
+    let x0 = rect.right() - step * (trace.len() - 1) as f32;
+    let points: Vec<egui::Pos2> = trace
+        .iter()
+        .enumerate()
+        .map(|(i, v)| egui::pos2(x0 + step * i as f32, mid - v.clamp(-1.0, 1.0) * (rect.height() * 0.5 - 2.0)))
+        .collect();
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.2, INK)));
+}
+
+/// Scope samples kept per LFO (at about 30 a second, four seconds).
+const SCOPE: usize = 120;
+
+/// Take the LFOs' latest outputs into the scopes, and keep the window drawing
+/// while any LFO runs.
+fn sample_lfos(ctx: &egui::Context, keys: &Keys, p: &RumorParams, play: &mut Play) {
+    let running = (0..LFOS).any(|k| p.lfo(k).on.value() && p.lfo(k).target.value() != Target::Off);
+    if !running {
+        return;
+    }
+    if play.sampled.elapsed() >= std::time::Duration::from_millis(33) {
+        play.sampled = std::time::Instant::now();
+        for (k, trace) in play.traces.iter_mut().enumerate() {
+            if trace.len() == SCOPE {
+                trace.pop_front();
+            }
+            trace.push_back(f32::from_bits(keys.lfo[k].load(Ordering::Relaxed)));
+        }
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+}
+
+/// Tempo: the host's when it gives one, otherwise Rumor's own (drag it).
+fn tempo(ui: &mut egui::Ui, s: &ParamSetter, p: &RumorParams, keys: &Keys) {
+    let host = f32::from_bits(keys.host_bpm.load(Ordering::Relaxed));
+    let text = if host > 0.0 { format!("{host:.0} BPM · HOST") } else { format!("{:.0} BPM", p.bpm.value()) };
+    let response = ui.add(egui::Label::new(egui::RichText::new(text).size(8.5).color(INK)).sense(egui::Sense::click_and_drag()));
+    if host <= 0.0 {
+        drag(&response, s, &p.bpm, 0.004);
+    }
 }
 
 
@@ -1998,6 +2260,10 @@ impl Default for Rumor {
 #[derive(Default)]
 struct Keys {
     queue: std::sync::Mutex<Vec<(u8, bool)>>,
+    /// Each LFO's latest output, for the scopes.
+    lfo: [AtomicU32; LFOS],
+    /// The host's tempo, 0 when it gives none.
+    host_bpm: AtomicU32,
 }
 
 impl Keys {
@@ -2049,10 +2315,11 @@ impl Plugin for Rumor {
         let keys = self.keys.clone();
         create_egui_editor(self.params.editor_state.clone(), Play::default(), |ctx, _| paper(ctx), move |ctx, setter, play| {
             computer_keys(ctx, &keys, play);
+            sample_lfos(ctx, &keys, &params, play);
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(egui::Color32::WHITE).inner_margin(18.0))
                 .show(ctx, |ui| {
-                    panel(ui, &params, setter);
+                    panel(ui, &params, setter, play, &keys);
                     rule(ui);
                     piano(ui, &keys, play);
                 });
@@ -2076,9 +2343,17 @@ impl Plugin for Rumor {
                 _ => {}
             }
         }
+        let transport = context.transport();
+        let host = transport.tempo;
+        engine.bpm = host.unwrap_or(self.params.bpm.value() as f64);
+        engine.beats = if transport.playing { transport.pos_beats() } else { None };
+        self.keys.host_bpm.store((host.unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
         let channels = buffer.as_slice();
         if let [left, right, ..] = channels {
             engine.render(&self.params, left, right);
+        }
+        for (k, out) in self.keys.lfo.iter().enumerate() {
+            out.store(engine.mods.out[k].to_bits(), Ordering::Relaxed);
         }
         ProcessStatus::KeepAlive
     }
@@ -2132,7 +2407,7 @@ mod tests {
     fn every_parameter_id_hashes_to_its_own_index() {
         let hash = |id: &str| id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) & !(1 << 31);
         let map = RumorParams::default().param_map();
-        assert_eq!(map.len(), 85);
+        assert_eq!(map.len(), 90);
         for (i, (id, _, _)) in map.iter().enumerate() {
             assert_eq!(hash(id), i as u32, "parameter {i}");
         }
@@ -2264,6 +2539,41 @@ mod tests {
         assert!(rms(&one) > 0.02 && rms(&four) > 0.02);
         let diff: f32 = one.iter().zip(&four).map(|(a, b)| (a - b).abs()).sum();
         assert!(diff > 1.0, "four resonances sound like one");
+    }
+
+    #[test]
+    fn presets_name_every_parameter_once_and_the_factory_ones_parse() {
+        let p = RumorParams::default();
+        let values = presets::capture(&p);
+        assert_eq!(values.len(), p.param_map().len(), "parameter names are unique");
+        let doc: serde_json::Value = serde_json::from_str(include_str!("../presets/Pazzesco.json")).unwrap();
+        for (name, v) in doc["values"].as_object().unwrap() {
+            assert!(values.contains_key(name), "unknown parameter {name}");
+            assert!(v.as_f64().is_some());
+        }
+    }
+
+    #[test]
+    fn synced_rates_snap_to_musical_divisions() {
+        assert_eq!(division(3.49, 120.0).1, "1/8");
+        assert_eq!(division(2.0, 120.0).1, "1/4");
+        assert_eq!(division(0.5, 120.0).1, "1 bar");
+        assert_eq!(division(1.0, 60.0).1, "1/4");
+    }
+
+    #[test]
+    fn a_synced_lfo_lands_on_the_hosts_beat() {
+        let p = RumorParams { lfo0_sync: BoolParam::new("sync", true), ..lfo(Target::Volume, Shape::Saw, 2.0, 1.0) };
+        // Two LFOs with different pasts agree once the host gives the position.
+        let (mut a, mut b) = (Mods::new(), Mods::new());
+        a.update_at(&p, 0.37, 120.0, None);
+        for beat in [4.0, 4.25, 4.5, 7.75] {
+            a.update_at(&p, 0.002, 120.0, Some(beat));
+            b.update_at(&p, 0.002, 120.0, Some(beat));
+            assert!((a.out[0] - b.out[0]).abs() < 1e-6);
+        }
+        b.update_at(&p, 0.002, 120.0, Some(5.0));
+        assert!((b.out[0] + 1.0).abs() < 1e-4, "a quarter-note saw restarts on the beat: {}", b.out[0]);
     }
 
     fn lfo(target: Target, shape: Shape, rate: f32, depth: f32) -> RumorParams {

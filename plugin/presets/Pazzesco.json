@@ -1,0 +1,25 @@
+{
+  "name": "Pazzesco",
+  "values": {
+    "Volume": 0.5011872, "Colour": 0.92, "Width": 0.43,
+    "EQ 31 Hz": 6.9, "EQ 63 Hz": 8.0, "EQ 125 Hz": 6.3, "EQ 250 Hz": 3.2, "EQ 500 Hz": 0.4,
+    "EQ 1 kHz": -0.5, "EQ 2 kHz": 0.2, "EQ 4 kHz": -1.0, "EQ 8 kHz": -3.2, "EQ 16 kHz": -2.8,
+    "Low cut": 20, "High cut": 20000,
+    "Resonance": 0.84, "Drone pitch": 52, "Ring": 0.6, "Brightness": 0.52, "Detune": 0.34,
+    "Notes": 2, "Slide": 0, "Slide time": 0.2,
+    "Attack": 0.05, "Hold": 0.001, "Decay": 0.4, "Sustain": 0.8, "Release": 1.5,
+    "Reverb": 0.56, "Room": 0.91, "Drive": 0.53, "Pan": 0,
+    "Filter": 1, "Filter frequency": 427, "Filter resonance": 0.32,
+    "Distortion": 0, "Distortion tone": 1700, "Distortion mix": 0.54,
+    "Damping": 0.36, "Tail width": 1, "Pre-delay": 75, "Breath": 0, "Breath period": 15.9,
+    "LFO 1": 1, "LFO 1 target": 2, "LFO 1 shape": 4, "LFO 1 rate": 0.27027, "LFO 1 depth": 0.25, "LFO 1 direction": 0,
+    "LFO 1 step": 1, "LFO 1 irregularity": 0, "LFO 1 glide": 0.71, "LFO 1 chance": 0.66,
+    "LFO 2": 1, "LFO 2 target": 9, "LFO 2 shape": 5, "LFO 2 rate": 1.52, "LFO 2 depth": 0.17, "LFO 2 direction": 0,
+    "LFO 2 step": 0.34, "LFO 2 irregularity": 0.4, "LFO 2 glide": 1, "LFO 2 chance": 0.92,
+    "LFO 3": 1, "LFO 3 target": 1, "LFO 3 shape": 3, "LFO 3 rate": 3.49, "LFO 3 depth": 0.57, "LFO 3 direction": 2,
+    "LFO 3 step": 1, "LFO 3 irregularity": 0, "LFO 3 glide": 1, "LFO 3 chance": 1,
+    "LFO 4": 1, "LFO 4 target": 4, "LFO 4 shape": 0, "LFO 4 rate": 0.0304, "LFO 4 depth": 0.23, "LFO 4 direction": 0,
+    "LFO 4 step": 1, "LFO 4 irregularity": 0, "LFO 4 glide": 1, "LFO 4 chance": 1,
+    "Chord": 0, "Resonances": 1
+  }
+}
