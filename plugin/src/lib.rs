@@ -114,106 +114,110 @@ fn band(i: usize) -> FloatParam {
         .with_step_size(0.1)
 }
 
+// Each parameter's id is the single character whose code is its position, so its
+// VST3 id (nih-plug hashes ids as h * 31 + byte) equals its index. Carla 2.5 uses a
+// parameter's index as its VST3 id; with any other ids its knobs, automation and
+// saved values would miss the plugin. Keep the order: it is the ids.
 #[derive(Params)]
 struct RumorParams {
     #[persist = "editor-state"]
     editor_state: Arc<EguiState>,
 
-    #[id = "volume"]
+    #[id = "\u{0}"] // volume
     volume: FloatParam,
-    #[id = "colour"]
+    #[id = "\u{1}"] // colour
     colour: FloatParam,
-    #[id = "width"]
+    #[id = "\u{2}"] // width
     width: FloatParam,
-    #[id = "pan"]
+    #[id = "\u{3}"] // pan
     pan: FloatParam,
 
-    #[id = "eq0"]
+    #[id = "\u{4}"] // eq0
     eq0: FloatParam,
-    #[id = "eq1"]
+    #[id = "\u{5}"] // eq1
     eq1: FloatParam,
-    #[id = "eq2"]
+    #[id = "\u{6}"] // eq2
     eq2: FloatParam,
-    #[id = "eq3"]
+    #[id = "\u{7}"] // eq3
     eq3: FloatParam,
-    #[id = "eq4"]
+    #[id = "\u{8}"] // eq4
     eq4: FloatParam,
-    #[id = "eq5"]
+    #[id = "\u{9}"] // eq5
     eq5: FloatParam,
-    #[id = "eq6"]
+    #[id = "\u{a}"] // eq6
     eq6: FloatParam,
-    #[id = "eq7"]
+    #[id = "\u{b}"] // eq7
     eq7: FloatParam,
-    #[id = "eq8"]
+    #[id = "\u{c}"] // eq8
     eq8: FloatParam,
-    #[id = "eq9"]
+    #[id = "\u{d}"] // eq9
     eq9: FloatParam,
-    #[id = "eqq"]
+    #[id = "\u{e}"] // eqq
     eq_q: FloatParam,
-    #[id = "locut"]
+    #[id = "\u{f}"] // locut
     low_cut: FloatParam,
-    #[id = "hicut"]
+    #[id = "\u{10}"] // hicut
     high_cut: FloatParam,
 
-    #[id = "resmix"]
+    #[id = "\u{11}"] // resmix
     res_mix: FloatParam,
-    #[id = "respitch"]
+    #[id = "\u{12}"] // respitch
     res_pitch: FloatParam,
-    #[id = "chord"]
+    #[id = "\u{13}"] // chord
     chord: EnumParam<Chord>,
-    #[id = "sustain"]
+    #[id = "\u{14}"] // sustain
     sustain: FloatParam,
-    #[id = "bright"]
+    #[id = "\u{15}"] // bright
     bright: FloatParam,
-    #[id = "detune"]
+    #[id = "\u{16}"] // detune
     detune: FloatParam,
-    #[id = "notes"]
+    #[id = "\u{17}"] // notes
     notes: EnumParam<NoteMode>,
-    #[id = "slide"]
+    #[id = "\u{18}"] // slide
     slide: BoolParam,
-    #[id = "slidet"]
+    #[id = "\u{19}"] // slidet
     slide_time: FloatParam,
-    #[id = "env"]
+    #[id = "\u{1a}"] // env
     envelope: BoolParam,
-    #[id = "att"]
+    #[id = "\u{1b}"] // att
     attack: FloatParam,
-    #[id = "dec"]
+    #[id = "\u{1c}"] // dec
     decay: FloatParam,
-    #[id = "envsus"]
+    #[id = "\u{1d}"] // envsus
     env_sustain: FloatParam,
-    #[id = "rel"]
+    #[id = "\u{1e}"] // rel
     release: FloatParam,
 
-    #[id = "fmode"]
+    #[id = "\u{1f}"] // fmode
     filter_mode: EnumParam<FilterMode>,
-    #[id = "ffreq"]
+    #[id = "\u{20}"] // ffreq
     filter_freq: FloatParam,
-    #[id = "fres"]
+    #[id = "\u{21}"] // fres
     filter_res: FloatParam,
 
-    #[id = "dmode"]
+    #[id = "\u{22}"] // dmode
     dist_mode: EnumParam<DistMode>,
-    #[id = "ddrive"]
+    #[id = "\u{23}"] // ddrive
     dist_drive: FloatParam,
-    #[id = "dtone"]
+    #[id = "\u{24}"] // dtone
     dist_tone: FloatParam,
-    #[id = "dmix"]
+    #[id = "\u{25}"] // dmix
     dist_mix: FloatParam,
 
-    #[id = "rvmix"]
+    #[id = "\u{26}"] // rvmix
     reverb_mix: FloatParam,
-    #[id = "rvsize"]
+    #[id = "\u{27}"] // rvsize
     reverb_size: FloatParam,
-    #[id = "rvdamp"]
+    #[id = "\u{28}"] // rvdamp
     reverb_damp: FloatParam,
-    #[id = "rvwidth"]
+    #[id = "\u{29}"] // rvwidth
     reverb_width: FloatParam,
-    #[id = "rvpre"]
+    #[id = "\u{2a}"] // rvpre
     reverb_predelay: FloatParam,
 
-    #[id = "breath"]
+    #[id = "\u{2b}"] // breath
     breath_depth: FloatParam,
-    #[id = "breathp"]
+    #[id = "\u{2c}"] // breathp
     breath_period: FloatParam,
 }
 
@@ -1168,6 +1172,16 @@ mod tests {
         assert!(rms(&run(&mut e, &p, 0.5)) < 1e-4, "silent without notes");
         e.note_on(&p, 57, 0.9);
         assert!(rms(&run(&mut e, &p, 0.5)) > 0.02, "a note sounds");
+    }
+
+    #[test]
+    fn every_parameter_id_hashes_to_its_own_index() {
+        let hash = |id: &str| id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) & !(1 << 31);
+        let map = RumorParams::default().param_map();
+        assert_eq!(map.len(), 45);
+        for (i, (id, _, _)) in map.iter().enumerate() {
+            assert_eq!(hash(id), i as u32, "parameter {i}");
+        }
     }
 
     #[test]
