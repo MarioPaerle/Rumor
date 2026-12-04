@@ -2358,12 +2358,48 @@ fn sample_lfos(ctx: &egui::Context, keys: &Keys, p: &RumorParams, play: &mut Pla
     ctx.request_repaint_after(std::time::Duration::from_millis(33));
 }
 
-/// Transpose: every MIDI note (and the window's keys) moves by semitones; drag it.
+/// Whole octaves pull hard: within three semitones of one, land on it.
+fn snap_octave(raw: f32) -> f32 {
+    let octave = (raw / 12.0).round() * 12.0;
+    if (raw - octave).abs() <= 3.0 { octave } else { raw.round() }
+}
+
+/// Transpose: a small knob on the header line. Every MIDI note (and the
+/// window's keys) moves by semitones; dragging snaps hard to whole octaves
+/// (within three semitones of one it lands on it). Double-click: back to 0.
 fn transpose(ui: &mut egui::Ui, s: &ParamSetter, p: &RumorParams) {
-    let v = p.shift.value().round() as i32;
-    let text = if v == 0 { "TRANSPOSE 0".to_string() } else { format!("TRANSPOSE {v:+}") };
-    let response = ui.add(egui::Label::new(egui::RichText::new(text).size(8.5).color(if v == 0 { GREY } else { INK })).sense(egui::Sense::click_and_drag()));
-    drag(&response, s, &p.shift, 0.004);
+    let v = p.shift.value().round();
+    ui.label(egui::RichText::new(caps("Transpose")).size(8.5).color(GREY));
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click_and_drag());
+    let id = response.id.with("raw");
+    if response.drag_started() {
+        s.begin_set_parameter(&p.shift);
+        ui.data_mut(|d| d.insert_temp(id, v));
+    }
+    if response.dragged() {
+        let d = response.drag_delta();
+        let raw: f32 = ui.data(|m| m.get_temp(id)).unwrap_or(v) + (d.x - d.y) * 0.12;
+        let raw = raw.clamp(-24.0, 24.0);
+        ui.data_mut(|m| m.insert_temp(id, raw));
+        let snapped = snap_octave(raw);
+        if snapped != v {
+            s.set_parameter(&p.shift, snapped);
+        }
+    }
+    if response.drag_stopped() {
+        s.end_set_parameter(&p.shift);
+    }
+    if response.double_clicked() {
+        set(s, &p.shift, 0.0);
+    }
+    let painter = ui.painter_at(rect.expand(1.0));
+    let (centre, radius) = (rect.center(), 8.0);
+    painter.circle_stroke(centre, radius, egui::Stroke::new(1.0, INK));
+    let a = (-135.0f32 + 270.0 * (v + 24.0) / 48.0).to_radians();
+    let dir = egui::vec2(a.sin(), -a.cos());
+    painter.line_segment([centre + dir * radius * 0.35, centre + dir * radius], egui::Stroke::new(1.0, INK));
+    let text = if v == 0.0 { "0".to_string() } else if v % 12.0 == 0.0 { format!("{:+} oct", v / 12.0) } else { format!("{v:+} st") };
+    ui.label(egui::RichText::new(text).size(10.0).color(INK));
 }
 
 /// Tempo: the host's when it gives one, otherwise Rumor's own (drag it).
@@ -2770,6 +2806,16 @@ mod tests {
         let (lo, hi) = (levels.iter().cloned().fold(1.0, f32::min), levels.iter().cloned().fold(0.0, f32::max));
         assert!(lo > 0.02 && hi < lo * 2.0, "{levels:?}");
         assert!(e.climb > 0.0 && e.climb < 1.0);
+    }
+
+    #[test]
+    fn transpose_snaps_to_octaves() {
+        assert_eq!(snap_octave(2.9), 0.0);
+        assert_eq!(snap_octave(4.2), 4.0);
+        assert_eq!(snap_octave(9.5), 12.0);
+        assert_eq!(snap_octave(-14.6), -12.0);
+        assert_eq!(snap_octave(-19.4), -19.0);
+        assert_eq!(snap_octave(22.0), 24.0);
     }
 
     fn lfo(target: Target, shape: Shape, rate: f32, depth: f32) -> RumorParams {
