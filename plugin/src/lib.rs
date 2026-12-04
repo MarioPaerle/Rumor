@@ -20,7 +20,7 @@ use dsp::{
 };
 
 /// Combs per channel of a voice: one note, a pair detuned apart for width.
-const COMBS: usize = 2;
+const COMBS: usize = 4;
 /// Samples between control updates (coefficients, targets, modulators).
 const CONTROL: usize = 32;
 /// Notes the MIDI input remembers, for legato back to a held note.
@@ -48,18 +48,18 @@ enum Chord {
 }
 
 impl Chord {
-    /// Semitones of the two upper resonances above the note (the note itself
-    /// rings in both channels).
-    fn intervals(self) -> [f32; 2] {
+    /// Semitones of each resonance above the carrier, as many as are sounding:
+    /// the first is always the carrier itself.
+    fn notes(self) -> [f32; COMBS] {
         match self {
-            Chord::Unison => [0.0, 0.0],
-            Chord::Octave => [12.0, -12.0],
-            Chord::Fifth => [7.0, 12.0],
-            Chord::Major => [4.0, 7.0],
-            Chord::Minor => [3.0, 7.0],
-            Chord::Sus => [5.0, 7.0],
-            Chord::Seventh => [4.0, 10.0],
-            Chord::Cluster => [1.0, 2.0],
+            Chord::Unison => [0.0, 0.0, 0.0, 0.0],
+            Chord::Octave => [0.0, 12.0, -12.0, 24.0],
+            Chord::Fifth => [0.0, 7.0, 12.0, 19.0],
+            Chord::Major => [0.0, 4.0, 7.0, 12.0],
+            Chord::Minor => [0.0, 3.0, 7.0, 12.0],
+            Chord::Sus => [0.0, 5.0, 7.0, 12.0],
+            Chord::Seventh => [0.0, 4.0, 7.0, 10.0],
+            Chord::Cluster => [0.0, 1.0, 2.0, 3.0],
         }
     }
 }
@@ -379,6 +379,8 @@ struct RumorParams {
     lfo3_chance: FloatParam,
     #[id = "\u{53}"] // resonance chord
     chord: EnumParam<Chord>,
+    #[id = "\u{54}"] // how many resonances
+    res_count: IntParam,
 }
 
 /// One LFO's parameters, borrowed together.
@@ -501,6 +503,7 @@ impl Default for RumorParams {
             lfo3_glide: unit("LFO 4 glide", 1.0),
             lfo3_chance: unit("LFO 4 chance", 1.0),
             chord: EnumParam::new("Chord", Chord::Unison),
+            res_count: IntParam::new("Resonances", 2, IntRange::Linear { min: 1, max: COMBS as i32 }),
         }
     }
 }
@@ -861,6 +864,8 @@ struct Engine {
     cuts: (f32, f32),
     voices: Vec<Voice>,
     res_g: f32,
+    /// Resonances sounding in each voice.
+    res_n: usize,
     res_b: f32,
     /// Level shared by the sounding voices, so a chord is not louder than a note.
     poly_norm: Glide,
@@ -905,6 +910,7 @@ impl Engine {
             cuts: (f32::NAN, f32::NAN),
             voices: (0..POLY).map(|i| Voice::new(sr, i)).collect(),
             res_g: 0.99,
+            res_n: 2,
             res_b: 0.5,
             poly_norm: Glide::new(1.0, sr, 0.05),
             starts: 0,
@@ -1069,7 +1075,8 @@ impl Engine {
         let step = if slide > 0.0 { 1.0 - (-(CONTROL as f32) / (slide * sr)).exp() } else { 1.0 };
         let det = m.value(&p.detune, Target::Detune);
         let bend = m.pitch;
-        let upper = p.chord.value().intervals();
+        let notes = p.chord.value().notes();
+        self.res_n = (p.res_count.value() as usize).clamp(1, COMBS);
         let glide = 1.0 - (-1.0 / (0.004 * sr)).exp();
         for v in self.voices.iter_mut().filter(|v| v.sounding()) {
             v.pitch += (v.target - v.pitch) * step;
@@ -1077,8 +1084,8 @@ impl Engine {
             for (c, combs) in v.combs.iter_mut().enumerate() {
                 let side = if c == 0 { 4.0 } else { -4.0 };
                 for (k, comb) in combs.iter_mut().enumerate() {
-                    let spread = if k == 0 { -1.0 } else { 1.0 };
-                    let interval = if k == 0 { 0.0 } else { upper[c] };
+                    let spread = [-1.0, 1.0, -0.5, 0.5][k];
+                    let interval = notes[k];
                     let f = root * ((interval * 100.0 + det * (14.0 * spread + side)) / 1200.0).exp2();
                     comb.retarget(sr / f.clamp(14.0, sr * 0.25), glide);
                 }
@@ -1180,7 +1187,7 @@ impl Engine {
         // Voices: each a resonance under its own envelope; idle voices cost nothing.
         let mix = self.res.next(c.res);
         let (mut wl, mut wr, mut loudest, mut sum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        let (g_loop, bright, e_in) = (self.res_g, self.res_b, l * l + r * r);
+        let (g_loop, bright, e_in, n) = (self.res_g, self.res_b, l * l + r * r, self.res_n);
         for v in self.voices.iter_mut().filter(|v| v.sounding()) {
             let env = v.envelope(&c.env) * v.velocity;
             loudest = loudest.max(env);
@@ -1189,7 +1196,7 @@ impl Engine {
                 continue;
             }
             let (mut vl, mut vr) = (0.0, 0.0);
-            for k in 0..COMBS {
+            for k in 0..n {
                 vl += v.combs[0][k].process(l, g_loop, bright);
                 vr += v.combs[1][k].process(r, g_loop, bright);
             }
@@ -1407,6 +1414,21 @@ fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, name: &str
     if ui.add(egui::Label::new(if on { text.underline() } else { text }).sense(egui::Sense::click())).clicked() {
         set(setter, param, !on);
     }
+}
+
+/// How many resonances ring on each note: 1 2 3 4.
+fn count(ui: &mut egui::Ui, setter: &ParamSetter, param: &IntParam) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 9.0;
+        ui.label(egui::RichText::new(caps("Resonances")).size(8.5).color(GREY));
+        for n in 1..=COMBS as i32 {
+            let on = param.value() == n;
+            let text = egui::RichText::new(n.to_string()).size(8.5).color(if on { INK } else { GREY });
+            if ui.add(egui::Label::new(if on { text.underline() } else { text }).sense(egui::Sense::click())).clicked() {
+                set(setter, param, n);
+            }
+        }
+    });
 }
 
 fn link(ui: &mut egui::Ui, name: &str) -> bool {
@@ -1807,6 +1829,7 @@ fn explore(setter: &ParamSetter, p: &RumorParams) {
         Chord::Octave, Chord::Fifth, Chord::Fifth, Chord::Minor, Chord::Minor, Chord::Minor,
         Chord::Sus, Chord::Sus, Chord::Cluster, Chord::Major, Chord::Seventh, Chord::Unison,
     ]));
+    set(setter, &p.res_count, d.pick(&[1, 1, 2, 2, 2, 3, 3, 4]));
     set(setter, &p.filter_mode, if d.chance(0.55) {
         d.pick(&[FilterMode::Lp, FilterMode::Lp, FilterMode::Lp, FilterMode::Lp, FilterMode::Bp, FilterMode::Hp])
     } else {
@@ -1885,8 +1908,8 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
                 knob(ui, s, &p.bright, "Bright", 15.0);
                 knob(ui, s, &p.detune, "Detune", 15.0);
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
+            ui.vertical(|ui| {
+                count(ui, s, &p.res_count);
                 words(ui, s, &p.chord, &[
                     (Chord::Unison, "Unison"), (Chord::Octave, "Octave"), (Chord::Fifth, "Fifth"), (Chord::Major, "Major"),
                     (Chord::Minor, "Minor"), (Chord::Sus, "Sus"), (Chord::Seventh, "7th"), (Chord::Cluster, "Cluster"),
@@ -2109,7 +2132,7 @@ mod tests {
     fn every_parameter_id_hashes_to_its_own_index() {
         let hash = |id: &str| id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) & !(1 << 31);
         let map = RumorParams::default().param_map();
-        assert_eq!(map.len(), 84);
+        assert_eq!(map.len(), 85);
         for (i, (id, _, _)) in map.iter().enumerate() {
             assert_eq!(hash(id), i as u32, "parameter {i}");
         }
@@ -2210,7 +2233,11 @@ mod tests {
     fn every_chord_sounds_and_octave_differs_from_unison() {
         let mut levels = Vec::new();
         for chord in [Chord::Unison, Chord::Octave, Chord::Fifth, Chord::Major, Chord::Minor, Chord::Sus, Chord::Seventh, Chord::Cluster] {
-            let p = RumorParams { chord: EnumParam::new("Chord", chord), ..with(NoteMode::Mono, false) };
+            let p = RumorParams {
+                chord: EnumParam::new("Chord", chord),
+                res_count: IntParam::new("Resonances", 4, IntRange::Linear { min: 1, max: 4 }),
+                ..with(NoteMode::Mono, false)
+            };
             let mut e = Engine::new(SR);
             e.note_on(&p, 45, 1.0);
             let out = run(&mut e, &p, 0.5);
@@ -2219,6 +2246,24 @@ mod tests {
         }
         let diff: f32 = levels[0].iter().zip(&levels[1]).map(|(a, b)| (a - b).abs()).sum();
         assert!(diff > 1.0, "octave sounds like unison");
+    }
+
+    #[test]
+    fn more_resonances_add_notes_on_the_carrier() {
+        let render = |n: i32| {
+            let p = RumorParams {
+                chord: EnumParam::new("Chord", Chord::Fifth),
+                res_count: IntParam::new("Resonances", n, IntRange::Linear { min: 1, max: 4 }),
+                ..with(NoteMode::Mono, false)
+            };
+            let mut e = Engine::new(SR);
+            e.note_on(&p, 45, 1.0);
+            run(&mut e, &p, 0.5)
+        };
+        let (one, four) = (render(1), render(4));
+        assert!(rms(&one) > 0.02 && rms(&four) > 0.02);
+        let diff: f32 = one.iter().zip(&four).map(|(a, b)| (a - b).abs()).sum();
+        assert!(diff > 1.0, "four resonances sound like one");
     }
 
     fn lfo(target: Target, shape: Shape, rate: f32, depth: f32) -> RumorParams {
