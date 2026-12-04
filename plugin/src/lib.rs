@@ -22,7 +22,10 @@ use dsp::{
 };
 
 /// Combs per channel of a voice: one note, a pair detuned apart for width.
-const COMBS: usize = 4;
+/// Resonances a chord can ring on each note.
+const CHORD: usize = 4;
+/// Combs per channel of a voice: a Shepard tone uses six octaves.
+const COMBS: usize = 6;
 /// Samples between control updates (coefficients, targets, modulators).
 const CONTROL: usize = 32;
 /// Notes the MIDI input remembers, for legato back to a held note.
@@ -47,12 +50,14 @@ enum Chord {
     #[name = "7th"]
     Seventh,
     Cluster,
+    /// Six octaves gliding without end.
+    Shepard,
 }
 
 impl Chord {
     /// Semitones of each resonance above the carrier, as many as are sounding:
     /// the first is always the carrier itself.
-    fn notes(self) -> [f32; COMBS] {
+    fn notes(self) -> [f32; CHORD] {
         match self {
             Chord::Unison => [0.0, 0.0, 0.0, 0.0],
             Chord::Octave => [0.0, 12.0, -12.0, 24.0],
@@ -62,6 +67,7 @@ impl Chord {
             Chord::Sus => [0.0, 5.0, 7.0, 12.0],
             Chord::Seventh => [0.0, 4.0, 7.0, 10.0],
             Chord::Cluster => [0.0, 1.0, 2.0, 3.0],
+            Chord::Shepard => [0.0; CHORD],
         }
     }
 }
@@ -393,8 +399,10 @@ struct RumorParams {
     lfo2_sync: BoolParam,
     #[id = "\u{59}"] // LFO 4 synced
     lfo3_sync: BoolParam,
-    #[id = "\u{5a}"] // pitch shift, semitones
+    #[id = "\u{5a}"] // MIDI transpose, semitones
     shift: FloatParam,
+    #[id = "\u{5b}"] // Shepard climb: -1 falls fast .. 0 still .. 1 rises fast
+    rise: FloatParam,
 }
 
 /// One LFO's parameters, borrowed together.
@@ -518,7 +526,7 @@ impl Default for RumorParams {
             lfo3_glide: unit("LFO 4 glide", 1.0),
             lfo3_chance: unit("LFO 4 chance", 1.0),
             chord: EnumParam::new("Chord", Chord::Unison),
-            res_count: IntParam::new("Resonances", 2, IntRange::Linear { min: 1, max: COMBS as i32 }),
+            res_count: IntParam::new("Resonances", 2, IntRange::Linear { min: 1, max: CHORD as i32 }),
             bpm: FloatParam::new("BPM", 120.0, FloatRange::Linear { min: 40.0, max: 240.0 })
                 .with_step_size(1.0)
                 .with_value_to_string(Arc::new(|v| format!("{v:.0}"))),
@@ -526,9 +534,19 @@ impl Default for RumorParams {
             lfo1_sync: BoolParam::new("LFO 2 sync", false),
             lfo2_sync: BoolParam::new("LFO 3 sync", false),
             lfo3_sync: BoolParam::new("LFO 4 sync", false),
-            shift: FloatParam::new("Shift", 0.0, FloatRange::Linear { min: -24.0, max: 24.0 })
+            shift: FloatParam::new("Transpose", 0.0, FloatRange::Linear { min: -24.0, max: 24.0 })
                 .with_step_size(1.0)
                 .with_value_to_string(Arc::new(|v| if v.abs() < 0.5 { "0 st".into() } else { format!("{v:+.0} st") })),
+            rise: FloatParam::new("Rise", 0.5, FloatRange::Linear { min: -1.0, max: 1.0 })
+                .with_value_to_string(Arc::new(|v| {
+                    if v.abs() < 0.01 {
+                        "still".into()
+                    } else {
+                        let s = 6.0 * 40f32.powf(1.0 - v.abs());
+                        let t = if s < 90.0 { format!("{s:.0} s/oct") } else { format!("{:.1} min/oct", s / 60.0) };
+                        format!("{} {t}", if v > 0.0 { "↑" } else { "↓" })
+                    }
+                })),
         }
     }
 }
@@ -955,6 +973,12 @@ struct Engine {
     res_g: f32,
     /// Resonances sounding in each voice.
     res_n: usize,
+    /// The note each key is sounding as (after Transpose).
+    keys_as: [u8; 128],
+    /// Each comb's weight (the Shepard bell), the Shepard climb 0..1, and whether it is on.
+    res_w: [f32; COMBS],
+    climb: f32,
+    shepard: bool,
     res_b: f32,
     /// Level shared by the sounding voices, so a chord is not louder than a note.
     poly_norm: Glide,
@@ -1003,6 +1027,10 @@ impl Engine {
             voices: (0..POLY).map(|i| Voice::new(sr, i)).collect(),
             res_g: 0.99,
             res_n: 2,
+            keys_as: std::array::from_fn(|k| k as u8),
+            res_w: [1.0; COMBS],
+            climb: 0.0,
+            shepard: false,
             res_b: 0.5,
             poly_norm: Glide::new(1.0, sr, 0.05),
             starts: 0,
@@ -1083,6 +1111,19 @@ impl Engine {
             }
         }
         self.last_pitch = pitch;
+    }
+
+    /// A key from MIDI or the window: transposed, and remembered so its release
+    /// finds the same note even if Transpose moved in between.
+    fn key_on(&mut self, p: &RumorParams, key: u8, velocity: f32) {
+        let note = (key as i32 + p.shift.value().round() as i32).clamp(0, 127) as u8;
+        self.keys_as[key as usize & 127] = note;
+        self.note_on(p, note, velocity);
+    }
+
+    fn key_off(&mut self, p: &RumorParams, key: u8) {
+        let note = self.keys_as[key as usize & 127];
+        self.note_off(p, note);
     }
 
     fn note_off(&mut self, p: &RumorParams, note: u8) {
@@ -1171,19 +1212,63 @@ impl Engine {
         let slide = if p.slide.value() { p.slide_time.value() } else { 0.0 };
         let step = if slide > 0.0 { 1.0 - (-(CONTROL as f32) / (slide * sr)).exp() } else { 1.0 };
         let det = m.value(&p.detune, Target::Detune);
-        let bend = m.pitch + p.shift.value();
-        let notes = p.chord.value().notes();
-        self.res_n = (p.res_count.value() as usize).clamp(1, COMBS);
+        let bend = m.pitch;
+        let chord = p.chord.value();
+        let shepard = chord == Chord::Shepard;
+        if shepard != self.shepard {
+            // Between chords and the Shepard tone the combs mean other notes: start clean.
+            self.shepard = shepard;
+            self.climb = 0.0;
+            self.voices.iter_mut().for_each(|v| v.combs.iter_mut().flatten().for_each(CombVoice::clear));
+        }
         let glide = 1.0 - (-1.0 / (0.004 * sr)).exp();
+        if shepard {
+            // Six octaves of each note, all gliding the same way; a bell over
+            // log-frequency fades the top one out as a new one fades in at the
+            // bottom, so the climb never ends. From one octave every four
+            // minutes up to one every six seconds.
+            let rise = p.rise.value();
+            if rise.abs() > 0.01 {
+                self.climb += rise.signum() * dt / (6.0 * 40f32.powf(1.0 - rise.abs()));
+            }
+            // Wrapping round: each comb now plays what its neighbour played.
+            let turn = if self.climb >= 1.0 { 1 } else if self.climb < 0.0 { -1 } else { 0 };
+            self.climb -= turn as f32;
+            for v in self.voices.iter_mut() {
+                for ch in v.combs.iter_mut() {
+                    if turn > 0 {
+                        ch.rotate_right(1);
+                        ch[0].clear();
+                    } else if turn < 0 {
+                        ch.rotate_left(1);
+                        ch[COMBS - 1].clear();
+                    }
+                }
+            }
+            for k in 0..COMBS {
+                let x = (k as f32 + self.climb) / COMBS as f32;
+                self.res_w[k] = (PI * x).sin().powi(2) * 0.6;
+            }
+            self.res_n = COMBS;
+        } else {
+            self.res_w = [1.0; COMBS];
+            self.res_n = (p.res_count.value() as usize).clamp(1, CHORD);
+        }
+        let notes = chord.notes();
         for v in self.voices.iter_mut().filter(|v| v.sounding()) {
             v.pitch += (v.target - v.pitch) * step;
             let root = 440.0 * ((v.pitch + bend - 69.0) / 12.0).exp2();
             for (c, combs) in v.combs.iter_mut().enumerate() {
                 let side = if c == 0 { 4.0 } else { -4.0 };
                 for (k, comb) in combs.iter_mut().enumerate() {
-                    let spread = [-1.0, 1.0, -0.5, 0.5][k];
-                    let interval = notes[k];
-                    let f = root * ((interval * 100.0 + det * (14.0 * spread + side)) / 1200.0).exp2();
+                    let cents = if shepard {
+                        1200.0 * (k as f32 + self.climb - 2.0) + det * side
+                    } else if k < CHORD {
+                        notes[k] * 100.0 + det * (14.0 * [-1.0, 1.0, -0.5, 0.5][k] + side)
+                    } else {
+                        continue;
+                    };
+                    let f = root * (cents / 1200.0).exp2();
                     comb.retarget(sr / f.clamp(14.0, sr * 0.25), glide);
                 }
             }
@@ -1286,7 +1371,7 @@ impl Engine {
         // Voices: each a resonance under its own envelope; idle voices cost nothing.
         let mix = self.res.next(c.res);
         let (mut wl, mut wr, mut loudest, mut sum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        let (g_loop, bright, e_in, n) = (self.res_g, self.res_b, l * l + r * r, self.res_n);
+        let (g_loop, bright, e_in, n, w) = (self.res_g, self.res_b, l * l + r * r, self.res_n, self.res_w);
         for v in self.voices.iter_mut().filter(|v| v.sounding()) {
             let env = v.envelope(&c.env) * v.velocity;
             loudest = loudest.max(env);
@@ -1296,8 +1381,8 @@ impl Engine {
             }
             let (mut vl, mut vr) = (0.0, 0.0);
             for k in 0..n {
-                vl += v.combs[0][k].process(l, g_loop, bright);
-                vr += v.combs[1][k].process(r, g_loop, bright);
+                vl += w[k] * v.combs[0][k].process(l, g_loop, bright);
+                vr += w[k] * v.combs[1][k].process(r, g_loop, bright);
             }
             let g = v.agc.track(e_in, vl * vl + vr * vr).min(8.0) * env;
             wl += vl * g;
@@ -1522,7 +1607,7 @@ fn count(ui: &mut egui::Ui, setter: &ParamSetter, param: &IntParam) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 9.0;
         ui.label(egui::RichText::new(caps("Resonances")).size(8.5).color(GREY));
-        for n in 1..=COMBS as i32 {
+        for n in 1..=CHORD as i32 {
             let on = param.value() == n;
             let text = egui::RichText::new(n.to_string()).size(8.5).color(if on { INK } else { GREY });
             if ui.add(egui::Label::new(if on { text.underline() } else { text }).sense(egui::Sense::click())).clicked() {
@@ -2001,7 +2086,8 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter, play: &mut Play, k
         ui.add_space(6.0);
         words(ui, s, &p.notes, &[(NoteMode::Off, "Drone"), (NoteMode::Mono, "Mono"), (NoteMode::Poly, "Poly")]);
         toggle(ui, s, &p.slide, "Slide");
-        ui.add_space(24.0);
+        transpose(ui, s, p);
+        ui.add_space(16.0);
         preset_row(ui, p, s, play);
     });
     ui.add_space(10.0);
@@ -2037,13 +2123,15 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter, play: &mut Play, k
                 knob(ui, s, &p.sustain, "Ring", 15.0);
                 knob(ui, s, &p.bright, "Bright", 15.0);
                 knob(ui, s, &p.detune, "Detune", 15.0);
-                knob(ui, s, &p.shift, "Shift", 15.0);
+                if p.chord.value() == Chord::Shepard {
+                    knob(ui, s, &p.rise, "Rise", 15.0);
+                }
             });
             ui.vertical(|ui| {
                 count(ui, s, &p.res_count);
                 words(ui, s, &p.chord, &[
                     (Chord::Unison, "Unison"), (Chord::Octave, "Octave"), (Chord::Fifth, "Fifth"), (Chord::Major, "Major"),
-                    (Chord::Minor, "Minor"), (Chord::Sus, "Sus"), (Chord::Seventh, "7th"), (Chord::Cluster, "Cluster"),
+                    (Chord::Minor, "Minor"), (Chord::Sus, "Sus"), (Chord::Seventh, "7th"), (Chord::Cluster, "Cluster"), (Chord::Shepard, "Shepard"),
                 ]);
             });
         });
@@ -2270,6 +2358,14 @@ fn sample_lfos(ctx: &egui::Context, keys: &Keys, p: &RumorParams, play: &mut Pla
     ctx.request_repaint_after(std::time::Duration::from_millis(33));
 }
 
+/// Transpose: every MIDI note (and the window's keys) moves by semitones; drag it.
+fn transpose(ui: &mut egui::Ui, s: &ParamSetter, p: &RumorParams) {
+    let v = p.shift.value().round() as i32;
+    let text = if v == 0 { "TRANSPOSE 0".to_string() } else { format!("TRANSPOSE {v:+}") };
+    let response = ui.add(egui::Label::new(egui::RichText::new(text).size(8.5).color(if v == 0 { GREY } else { INK })).sense(egui::Sense::click_and_drag()));
+    drag(&response, s, &p.shift, 0.004);
+}
+
 /// Tempo: the host's when it gives one, otherwise Rumor's own (drag it).
 fn tempo(ui: &mut egui::Ui, s: &ParamSetter, p: &RumorParams, keys: &Keys) {
     let host = f32::from_bits(keys.host_bpm.load(Ordering::Relaxed));
@@ -2313,9 +2409,9 @@ impl Keys {
         if let Ok(mut played) = self.queue.try_lock() {
             for (note, on) in played.drain(..) {
                 if on {
-                    engine.note_on(p, note, 0.8);
+                    engine.key_on(p, note, 0.8);
                 } else {
-                    engine.note_off(p, note);
+                    engine.key_off(p, note);
                 }
             }
         }
@@ -2379,8 +2475,8 @@ impl Plugin for Rumor {
         self.keys.play(engine, &self.params);
         while let Some(event) = context.next_event() {
             match event {
-                NoteEvent::NoteOn { note, velocity, .. } => engine.note_on(&self.params, note, velocity),
-                NoteEvent::NoteOff { note, .. } => engine.note_off(&self.params, note),
+                NoteEvent::NoteOn { note, velocity, .. } => engine.key_on(&self.params, note, velocity),
+                NoteEvent::NoteOff { note, .. } => engine.key_off(&self.params, note),
                 _ => {}
             }
         }
@@ -2448,7 +2544,7 @@ mod tests {
     fn every_parameter_id_hashes_to_its_own_index() {
         let hash = |id: &str| id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) & !(1 << 31);
         let map = RumorParams::default().param_map();
-        assert_eq!(map.len(), 91);
+        assert_eq!(map.len(), 92);
         for (i, (id, _, _)) in map.iter().enumerate() {
             assert_eq!(hash(id), i as u32, "parameter {i}");
         }
@@ -2647,19 +2743,33 @@ mod tests {
     }
 
     #[test]
-    fn shift_moves_every_note_by_semitones() {
-        let play = |note: u8, shift: f32| {
-            let p = RumorParams {
-                shift: FloatParam::new("Shift", shift, FloatRange::Linear { min: -24.0, max: 24.0 }),
-                ..with(NoteMode::Mono, false)
-            };
-            let mut e = Engine::new(SR);
-            e.note_on(&p, note, 1.0);
-            run(&mut e, &p, 0.5)
+    fn transpose_moves_midi_notes_and_releases_them_cleanly() {
+        let shifted = RumorParams { shift: FloatParam::new("Transpose", 12.0, FloatRange::Linear { min: -24.0, max: 24.0 }), ..with(NoteMode::Poly, false) };
+        let plain = with(NoteMode::Poly, false);
+        let mut e = Engine::new(SR);
+        e.key_on(&shifted, 45, 1.0);
+        assert_eq!(e.voices.iter().find(|v| v.sounding()).unwrap().note, 57);
+        // Transpose moves while the key is down: the release still finds it.
+        e.key_off(&plain, 45);
+        run(&mut e, &plain, 1.5);
+        assert!(e.voices.iter().all(|v| !v.sounding()), "no stuck note");
+    }
+
+    #[test]
+    fn a_shepard_resonance_keeps_climbing_at_a_steady_level() {
+        let p = RumorParams {
+            chord: EnumParam::new("Chord", Chord::Shepard),
+            rise: FloatParam::new("Rise", 1.0, FloatRange::Linear { min: -1.0, max: 1.0 }),
+            ..with(NoteMode::Mono, false)
         };
-        let diff = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>();
-        let (up, octave, low) = (play(45, 12.0), play(57, 0.0), play(45, 0.0));
-        assert!(diff(&up, &octave) < diff(&up, &low) * 0.05, "a shift of 12 is the note an octave up");
+        let mut e = Engine::new(SR);
+        e.note_on(&p, 45, 1.0);
+        run(&mut e, &p, 1.0);
+        // One octave every six seconds: across two wraps the level holds.
+        let levels: Vec<f32> = (0..12).map(|_| rms(&run(&mut e, &p, 1.0))).collect();
+        let (lo, hi) = (levels.iter().cloned().fold(1.0, f32::min), levels.iter().cloned().fold(0.0, f32::max));
+        assert!(lo > 0.02 && hi < lo * 2.0, "{levels:?}");
+        assert!(e.climb > 0.0 && e.climb < 1.0);
     }
 
     fn lfo(target: Target, shape: Shape, rate: f32, depth: f32) -> RumorParams {
