@@ -21,6 +21,8 @@ const VOICES: usize = 4;
 const CONTROL: usize = 32;
 /// Notes the MIDI input remembers, for legato back to a held note.
 const HELD: usize = 16;
+/// Voices in poly mode: each one its own tuned resonance.
+const POLY: usize = 8;
 
 // ------------------------------------------------------------------ parameters
 
@@ -75,14 +77,19 @@ enum DistMode {
 }
 
 #[derive(Enum, PartialEq, Eq, Clone, Copy, Debug)]
-enum MidiMode {
-    /// The noise plays on its own; notes are ignored.
+enum NoteMode {
+    /// A drone at the Pitch control; notes are ignored.
+    #[name = "Off (drone)"]
     Off,
-    /// Notes set the resonance's pitch; the noise keeps playing.
-    Pitch,
-    /// Notes set the pitch and open the sound; silence between them.
-    #[name = "Pitch and gate"]
-    Gate,
+    /// One voice: notes move it, legato with a slide.
+    Mono,
+    /// Up to eight voices, each its own resonance.
+    Poly,
+}
+
+fn seconds(name: &str, default: f32, min: f32, max: f32) -> FloatParam {
+    FloatParam::new(name, default, FloatRange::Skewed { min, max, factor: FloatRange::skew_factor(-2.0) })
+        .with_value_to_string(Arc::new(|v| if v < 1.0 { format!("{:.0} ms", v * 1000.0) } else { format!("{v:.2} s") }))
 }
 
 fn unit(name: &str, default: f32) -> FloatParam {
@@ -156,8 +163,22 @@ struct RumorParams {
     bright: FloatParam,
     #[id = "detune"]
     detune: FloatParam,
-    #[id = "midi"]
-    midi: EnumParam<MidiMode>,
+    #[id = "notes"]
+    notes: EnumParam<NoteMode>,
+    #[id = "slide"]
+    slide: BoolParam,
+    #[id = "slidet"]
+    slide_time: FloatParam,
+    #[id = "env"]
+    envelope: BoolParam,
+    #[id = "att"]
+    attack: FloatParam,
+    #[id = "dec"]
+    decay: FloatParam,
+    #[id = "envsus"]
+    env_sustain: FloatParam,
+    #[id = "rel"]
+    release: FloatParam,
 
     #[id = "fmode"]
     filter_mode: EnumParam<FilterMode>,
@@ -233,7 +254,14 @@ impl Default for RumorParams {
             sustain: unit("Sustain", 0.7),
             bright: unit("Brightness", 0.5),
             detune: unit("Detune", 0.15),
-            midi: EnumParam::new("MIDI", MidiMode::Pitch),
+            notes: EnumParam::new("Notes", NoteMode::Mono),
+            slide: BoolParam::new("Slide", false),
+            slide_time: seconds("Slide time", 0.2, 0.005, 3.0),
+            envelope: BoolParam::new("Envelope", false),
+            attack: seconds("Attack", 0.05, 0.001, 10.0),
+            decay: seconds("Decay", 0.4, 0.001, 10.0),
+            env_sustain: unit("Envelope sustain", 0.8),
+            release: seconds("Release", 1.5, 0.005, 20.0),
 
             filter_mode: EnumParam::new("Filter", FilterMode::Off),
             filter_freq: hz("Filter frequency", 1200.0, 30.0, 18000.0),
@@ -297,6 +325,83 @@ impl Glide {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stage {
+    Idle,
+    Attack,
+    Decay,
+    Release,
+}
+
+/// One voice: a tuned resonance (four combs per channel, one per chord tone),
+/// its pitch and slide, and its envelope.
+struct Voice {
+    note: u8,
+    /// Pitch in MIDI semitones, gliding toward `target`.
+    pitch: f32,
+    target: f32,
+    velocity: f32,
+    env: f32,
+    stage: Stage,
+    /// Order of the last start, to steal the oldest voice.
+    started: u64,
+    combs: [[CombVoice; VOICES]; 2],
+    agc: Agc,
+}
+
+impl Voice {
+    fn new(sr: f32, slot: usize) -> Self {
+        Voice {
+            note: 0,
+            pitch: 45.0,
+            target: 45.0,
+            velocity: 1.0,
+            env: 0.0,
+            stage: Stage::Idle,
+            started: 0,
+            combs: std::array::from_fn(|c| std::array::from_fn(|v| CombVoice::new(sr, ((slot * 2 + c) * VOICES + v) * 17))),
+            agc: Agc::new(sr, 0.5),
+        }
+    }
+
+    fn sounding(&self) -> bool {
+        self.stage != Stage::Idle
+    }
+
+    /// Step the envelope by one sample.
+    #[inline]
+    fn envelope(&mut self, e: &EnvRates) -> f32 {
+        match self.stage {
+            Stage::Idle => self.env = 0.0,
+            Stage::Attack => {
+                self.env += e.attack;
+                if self.env >= 1.0 {
+                    self.env = 1.0;
+                    self.stage = Stage::Decay;
+                }
+            }
+            Stage::Decay => self.env = e.sustain + (self.env - e.sustain) * e.decay,
+            Stage::Release => {
+                self.env *= e.release;
+                if self.env < 1e-4 {
+                    self.env = 0.0;
+                    self.stage = Stage::Idle;
+                }
+            }
+        }
+        self.env
+    }
+}
+
+/// Per-sample envelope steps, worked out once per control stretch. With the
+/// envelope off, notes open and close the sound in a few milliseconds.
+struct EnvRates {
+    attack: f32,
+    decay: f32,
+    sustain: f32,
+    release: f32,
+}
+
 /// Control values for one stretch of `CONTROL` samples, read once from the parameters.
 struct Control {
     volume: f32,
@@ -317,7 +422,9 @@ struct Control {
     predelay: f32,
     breath: f32,
     breath_inc: f32,
-    gate: f32,
+    env: EnvRates,
+    /// Notes with an envelope: the plain noise follows the loudest voice too.
+    gated: bool,
 }
 
 struct Engine {
@@ -329,10 +436,14 @@ struct Engine {
     hp: [Biquad; 2],
     lp: [Biquad; 2],
     cuts: (f32, f32),
-    combs: [[CombVoice; VOICES]; 2],
+    voices: Vec<Voice>,
     res_g: f32,
     res_b: f32,
-    res_agc: Agc,
+    /// Level shared by the sounding voices, so a chord is not louder than a note.
+    poly_norm: Glide,
+    /// Starts so far, and the pitch of the last note (where a slide sets out from).
+    starts: u64,
+    last_pitch: f32,
     svf: [Svf; 2],
     filt_set: (f32, f32),
     filt_agc: Agc,
@@ -353,11 +464,10 @@ struct Engine {
     pre: Glide,
     reverb_mix: Glide,
     breath: Glide,
-    gate: Glide,
+    noise_gate: Glide,
     // MIDI.
     held: [u8; HELD],
     n_held: usize,
-    note: Option<u8>,
 }
 
 impl Engine {
@@ -371,10 +481,12 @@ impl Engine {
             hp: [Biquad::default(); 2],
             lp: [Biquad::default(); 2],
             cuts: (f32::NAN, f32::NAN),
-            combs: std::array::from_fn(|c| std::array::from_fn(|v| CombVoice::new(sr, (c * VOICES + v) * 17))),
+            voices: (0..POLY).map(|i| Voice::new(sr, i)).collect(),
             res_g: 0.99,
             res_b: 0.5,
-            res_agc: Agc::new(sr, 0.5),
+            poly_norm: Glide::new(1.0, sr, 0.05),
+            starts: 0,
+            last_pitch: 45.0,
             svf: [Svf::default(); 2],
             filt_set: (f32::NAN, f32::NAN),
             filt_agc: Agc::new(sr, 0.8),
@@ -394,32 +506,94 @@ impl Engine {
             pre: Glide::new(1.0, sr, 0.05),
             reverb_mix: Glide::new(0.0, sr, 0.1),
             breath: Glide::new(0.0, sr, 0.3),
-            gate: Glide::new(0.0, sr, 0.02),
+            noise_gate: Glide::new(0.0, sr, 0.005),
             held: [0; HELD],
             n_held: 0,
-            note: None,
         }
     }
 
-    fn note_on(&mut self, note: u8) {
-        self.note_off(note);
+    fn note_on(&mut self, p: &RumorParams, note: u8, velocity: f32) {
+        let legato = self.n_held > 0;
+        self.forget(note);
         if self.n_held == HELD {
             self.held.copy_within(1.., 0);
             self.n_held -= 1;
         }
         self.held[self.n_held] = note;
         self.n_held += 1;
-        self.note = Some(note);
+        let slide = p.slide.value();
+        let pitch = note as f32;
+        match p.notes.value() {
+            NoteMode::Off => {}
+            NoteMode::Mono => {
+                let v = &mut self.voices[0];
+                v.note = note;
+                v.target = pitch;
+                v.velocity = 0.4 + 0.6 * velocity;
+                if !slide {
+                    v.pitch = pitch;
+                }
+                // Legato: playing over a held note slides on without restarting the envelope.
+                if !(legato && slide && v.sounding()) {
+                    v.stage = Stage::Attack;
+                }
+            }
+            NoteMode::Poly => {
+                // The same note again, else a free voice, else the oldest.
+                let i = self
+                    .voices
+                    .iter()
+                    .position(|v| v.sounding() && v.note == note)
+                    .or_else(|| self.voices.iter().position(|v| !v.sounding()))
+                    .unwrap_or_else(|| (0..POLY).min_by_key(|&i| self.voices[i].started).unwrap_or(0));
+                self.starts += 1;
+                let from = self.last_pitch;
+                let v = &mut self.voices[i];
+                if !v.sounding() {
+                    v.combs.iter_mut().flatten().for_each(CombVoice::clear);
+                    v.env = 0.0;
+                }
+                v.note = note;
+                v.target = pitch;
+                v.pitch = if slide { from } else { pitch };
+                v.velocity = 0.4 + 0.6 * velocity;
+                v.started = self.starts;
+                v.stage = Stage::Attack;
+            }
+        }
+        self.last_pitch = pitch;
     }
 
-    fn note_off(&mut self, note: u8) {
+    fn note_off(&mut self, p: &RumorParams, note: u8) {
+        self.forget(note);
+        match p.notes.value() {
+            NoteMode::Off => {}
+            NoteMode::Mono => {
+                let v = &mut self.voices[0];
+                if self.n_held > 0 {
+                    // Back to the last note still held: legato.
+                    let back = self.held[self.n_held - 1];
+                    v.note = back;
+                    v.target = back as f32;
+                    if !p.slide.value() {
+                        v.pitch = v.target;
+                    }
+                } else if v.note == note {
+                    v.stage = Stage::Release;
+                }
+            }
+            NoteMode::Poly => {
+                for v in self.voices.iter_mut().filter(|v| v.note == note && v.sounding()) {
+                    v.stage = Stage::Release;
+                }
+            }
+        }
+    }
+
+    fn forget(&mut self, note: u8) {
         if let Some(i) = self.held[..self.n_held].iter().position(|n| *n == note) {
             self.held.copy_within(i + 1..self.n_held, i);
             self.n_held -= 1;
-        }
-        // Back to the last note still held, if any (legato).
-        if self.n_held > 0 {
-            self.note = Some(self.held[self.n_held - 1]);
         }
     }
 
@@ -450,24 +624,63 @@ impl Engine {
             }
         }
 
-        // Resonance: four tuned combs per channel, detuned apart for width.
-        let midi = p.midi.value();
-        let root = match (midi, self.note) {
-            (MidiMode::Off, _) | (_, None) => p.res_pitch.value(),
-            (_, Some(n)) => util::midi_note_to_freq(n),
-        };
+        // Voices. With notes off, voice 0 is a drone at the Pitch control.
+        let mode = p.notes.value();
+        let envelope = p.envelope.value() && mode != NoteMode::Off;
+        let drone_pitch = 69.0 + 12.0 * (p.res_pitch.value() / 440.0).log2();
+        match mode {
+            NoteMode::Off => {
+                let v = &mut self.voices[0];
+                v.target = drone_pitch;
+                v.pitch = drone_pitch;
+                v.velocity = 1.0;
+                v.stage = Stage::Decay;
+                v.env = 1.0;
+                self.voices[1..].iter_mut().for_each(|v| v.stage = Stage::Idle);
+            }
+            NoteMode::Mono => {
+                let v = &mut self.voices[0];
+                // Without an envelope the drone keeps sounding; notes only move it.
+                if !envelope {
+                    if !v.sounding() && self.n_held == 0 && self.starts == 0 && v.note == 0 {
+                        v.pitch = drone_pitch;
+                        v.target = drone_pitch;
+                    }
+                    v.stage = Stage::Decay;
+                }
+                self.voices[1..].iter_mut().for_each(|v| v.stage = Stage::Idle);
+            }
+            NoteMode::Poly => {}
+        }
+        let slide = if p.slide.value() { p.slide_time.value() } else { 0.0 };
+        let step = if slide > 0.0 { 1.0 - (-(CONTROL as f32) / (slide * sr)).exp() } else { 1.0 };
         let iv = p.chord.value().intervals();
         let det = p.detune.value();
-        let glide = 1.0 - (-1.0 / (0.06 * sr)).exp();
-        for (c, voices) in self.combs.iter_mut().enumerate() {
-            let side = if c == 0 { 4.0 } else { -4.0 };
-            for (v, voice) in voices.iter_mut().enumerate() {
-                let spread = (v as f32 - 1.5) / 1.5;
-                let cents = det * (18.0 * spread + side);
-                let f = root * ((iv[v] + cents / 100.0) / 12.0).exp2();
-                voice.retarget(sr / f.clamp(14.0, sr * 0.25), glide);
+        let glide = 1.0 - (-1.0 / (0.004 * sr)).exp();
+        for v in self.voices.iter_mut().filter(|v| v.sounding()) {
+            v.pitch += (v.target - v.pitch) * step;
+            let root = 440.0 * ((v.pitch - 69.0) / 12.0).exp2();
+            for (c, combs) in v.combs.iter_mut().enumerate() {
+                let side = if c == 0 { 4.0 } else { -4.0 };
+                for (k, comb) in combs.iter_mut().enumerate() {
+                    let spread = (k as f32 - 1.5) / 1.5;
+                    let cents = det * (18.0 * spread + side);
+                    let f = root * ((iv[k] + cents / 100.0) / 12.0).exp2();
+                    comb.retarget(sr / f.clamp(14.0, sr * 0.25), glide);
+                }
             }
         }
+        let fall = |s: f32| (-6.907_755 / (s.max(0.001) * sr)).exp();
+        let env = if envelope {
+            EnvRates {
+                attack: 1.0 / (p.attack.value() * sr),
+                decay: fall(p.decay.value()),
+                sustain: p.env_sustain.value(),
+                release: fall(p.release.value()),
+            }
+        } else {
+            EnvRates { attack: 1.0 / (0.004 * sr), decay: 1.0, sustain: 1.0, release: fall(0.03) }
+        };
         self.res_g = 1.0 - 10f32.powf(-1.0 - 2.6 * p.sustain.value());
         self.res_b = 0.08 + 0.92 * p.bright.value().powf(1.5);
 
@@ -488,10 +701,6 @@ impl Engine {
             self.tone[1].c = c;
         }
         let drive = p.dist_drive.value();
-        let gate = match midi {
-            MidiMode::Gate => (self.n_held > 0) as u8 as f32,
-            _ => 1.0,
-        };
 
         Control {
             volume: p.volume.value() * 1.6,
@@ -512,7 +721,8 @@ impl Engine {
             predelay: p.reverb_predelay.value(),
             breath: p.breath_depth.value(),
             breath_inc: 1.0 / (p.breath_period.value() * sr),
-            gate,
+            gated: mode != NoteMode::Off && (envelope || mode == NoteMode::Poly),
+            env,
         }
     }
 
@@ -551,18 +761,31 @@ impl Engine {
             r = self.lp[1].process(r);
         }
 
-        // Resonance: skipped entirely while its mix is off.
+        // Voices: each a resonance under its own envelope; idle voices cost nothing.
         let mix = self.res.next(c.res);
-        if mix > 0.0005 {
-            let (mut wl, mut wr) = (0.0, 0.0);
-            for v in 0..VOICES {
-                wl += self.combs[0][v].process(l, self.res_g, self.res_b);
-                wr += self.combs[1][v].process(r, self.res_g, self.res_b);
+        let (mut wl, mut wr, mut loudest, mut sum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (g_loop, bright, e_in) = (self.res_g, self.res_b, l * l + r * r);
+        for v in self.voices.iter_mut().filter(|v| v.sounding()) {
+            let env = v.envelope(&c.env) * v.velocity;
+            loudest = loudest.max(env);
+            sum += env;
+            if mix <= 0.0005 {
+                continue;
             }
-            let g = self.res_agc.track(l * l + r * r, wl * wl + wr * wr).min(8.0);
-            l = l * (1.0 - mix) + wl * g * mix;
-            r = r * (1.0 - mix) + wr * g * mix;
+            let (mut vl, mut vr) = (0.0, 0.0);
+            for k in 0..VOICES {
+                vl += v.combs[0][k].process(l, g_loop, bright);
+                vr += v.combs[1][k].process(r, g_loop, bright);
+            }
+            let g = v.agc.track(e_in, vl * vl + vr * vr).min(8.0) * env;
+            wl += vl * g;
+            wr += vr * g;
         }
+        // Many voices share the level: about as loud as one, a little fuller.
+        let norm = self.poly_norm.next(1.0 / sum.max(1.0).sqrt());
+        let dry = if c.gated { self.noise_gate.next(loudest) } else { 1.0 };
+        l = l * dry * (1.0 - mix) + wl * norm * mix;
+        r = r * dry * (1.0 - mix) + wr * norm * mix;
 
         // Resonant filter, half-way loudness compensated so sweeps still breathe.
         let fm = self.filt.next(c.filt);
@@ -620,7 +843,7 @@ impl Engine {
 
         // Equal-power balance, gate, volume.
         let th = (self.pan.next(c.pan) + 1.0) * FRAC_PI_4;
-        let vol = self.volume.next(c.volume) * self.gate.next(c.gate);
+        let vol = self.volume.next(c.volume);
         (soft_clip(l * th.cos() * SQRT_2 * vol), soft_clip(r * th.sin() * SQRT_2 * vol))
     }
 }
@@ -672,8 +895,8 @@ impl Plugin for Rumor {
         };
         while let Some(event) = context.next_event() {
             match event {
-                NoteEvent::NoteOn { note, .. } => engine.note_on(note),
-                NoteEvent::NoteOff { note, .. } => engine.note_off(note),
+                NoteEvent::NoteOn { note, velocity, .. } => engine.note_on(&self.params, note, velocity),
+                NoteEvent::NoteOff { note, .. } => engine.note_off(&self.params, note),
                 _ => {}
             }
         }
@@ -713,6 +936,105 @@ mod tests {
         let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
         e.render(p, &mut l, &mut r);
         (l, r)
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    fn run(e: &mut Engine, p: &RumorParams, seconds: f32) -> Vec<f32> {
+        let n = (seconds * SR) as usize;
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        e.render(p, &mut l, &mut r);
+        l
+    }
+
+    fn notes(mode: NoteMode, envelope: bool, slide: bool) -> RumorParams {
+        RumorParams {
+            notes: EnumParam::new("Notes", mode),
+            envelope: BoolParam::new("Envelope", envelope),
+            slide: BoolParam::new("Slide", slide),
+            res_mix: unit("Resonance", 0.9),
+            release: seconds("Release", 0.2, 0.005, 20.0),
+            ..RumorParams::default()
+        }
+    }
+
+    #[test]
+    fn poly_plays_each_note_on_its_own_voice_and_lets_it_go() {
+        let p = notes(NoteMode::Poly, true, false);
+        let mut e = Engine::new(SR);
+        assert!(rms(&run(&mut e, &p, 0.2)) < 1e-3, "silent before any note");
+        for n in [45, 52, 57] {
+            e.note_on(&p, n, 0.8);
+        }
+        let held = run(&mut e, &p, 0.5);
+        let sounding: Vec<u8> = e.voices.iter().filter(|v| v.sounding()).map(|v| v.note).collect();
+        assert_eq!(sounding.len(), 3, "{sounding:?}");
+        assert!(rms(&held[held.len() / 2..]) > 0.02);
+        for n in [45, 52, 57] {
+            e.note_off(&p, n);
+        }
+        let tail = run(&mut e, &p, 1.5);
+        assert!(e.voices.iter().all(|v| !v.sounding()), "voices free after the release");
+        assert!(rms(&tail[tail.len() - 4800..]) < 1e-3);
+        // Nine notes on eight voices: the oldest is taken.
+        for n in 40..49 {
+            e.note_on(&p, n, 1.0);
+        }
+        assert_eq!(e.voices.iter().filter(|v| v.sounding()).count(), POLY);
+        assert!(e.voices.iter().all(|v| v.note != 40));
+    }
+
+    #[test]
+    fn mono_legato_slides_without_restarting_the_envelope() {
+        let p = notes(NoteMode::Mono, true, true);
+        let mut e = Engine::new(SR);
+        e.note_on(&p, 45, 1.0);
+        run(&mut e, &p, 0.5);
+        let settled = e.voices[0].env;
+        e.note_on(&p, 57, 1.0);
+        run(&mut e, &p, 0.05);
+        let v = &e.voices[0];
+        assert!(v.stage != Stage::Attack && v.env > settled * 0.8, "no new attack while legato");
+        assert!(v.pitch > 45.5 && v.pitch < 56.5, "still sliding: {}", v.pitch);
+        run(&mut e, &p, 2.0);
+        assert!((e.voices[0].pitch - 57.0).abs() < 0.05);
+        // Releasing the top note slides back to the one still held.
+        e.note_off(&p, 57);
+        run(&mut e, &p, 2.0);
+        assert!((e.voices[0].pitch - 45.0).abs() < 0.05 && e.voices[0].sounding());
+    }
+
+    #[test]
+    fn mono_without_envelope_keeps_droning_and_follows_notes() {
+        let p = notes(NoteMode::Mono, false, false);
+        let mut e = Engine::new(SR);
+        assert!(rms(&run(&mut e, &p, 0.5)) > 0.02, "drones before any note");
+        e.note_on(&p, 50, 1.0);
+        e.note_off(&p, 50);
+        run(&mut e, &p, 0.5);
+        assert!(e.voices[0].sounding() && (e.voices[0].pitch - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn eight_voices_still_run_far_faster_than_real_time() {
+        let p = RumorParams {
+            reverb_mix: unit("Reverb", 0.5),
+            filter_mode: EnumParam::new("Filter", FilterMode::Lp),
+            dist_mode: EnumParam::new("Distortion", DistMode::Soft),
+            ..notes(NoteMode::Poly, true, true)
+        };
+        let mut e = Engine::new(SR);
+        for n in 40..48 {
+            e.note_on(&p, n, 1.0);
+        }
+        let t = std::time::Instant::now();
+        let out = run(&mut e, &p, 10.0);
+        let factor = 10.0 / t.elapsed().as_secs_f32();
+        println!("realtime factor with eight voices: {factor:.0}x");
+        assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+        assert!(factor > 20.0, "only {factor:.0}x");
     }
 
     #[test]
