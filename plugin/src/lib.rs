@@ -253,16 +253,17 @@ impl Default for RumorParams {
             low_cut: hz("Low cut", 20.0, 20.0, 1000.0),
             high_cut: hz("High cut", 20000.0, 1000.0, 20000.0),
 
-            res_mix: unit("Resonance", 0.0),
+            res_mix: unit("Resonance", 0.7),
             res_pitch: hz("Resonance pitch", 110.0, 27.5, 880.0),
             chord: EnumParam::new("Chord", Chord::Fifth),
             sustain: unit("Sustain", 0.7),
             bright: unit("Brightness", 0.5),
             detune: unit("Detune", 0.15),
-            notes: EnumParam::new("Notes", NoteMode::Mono),
+            // Silent until a note arrives; Notes → Off makes it a drone again.
+            notes: EnumParam::new("Notes", NoteMode::Poly),
             slide: BoolParam::new("Slide", false),
             slide_time: seconds("Slide time", 0.2, 0.005, 3.0),
-            envelope: BoolParam::new("Envelope", false),
+            envelope: BoolParam::new("Envelope", true),
             attack: seconds("Attack", 0.05, 0.001, 10.0),
             decay: seconds("Decay", 0.4, 0.001, 10.0),
             env_sustain: unit("Envelope sustain", 0.8),
@@ -1161,8 +1162,18 @@ mod tests {
     }
 
     #[test]
-    fn makes_bounded_noise_out_of_the_box() {
-        let (l, r) = render(&RumorParams::default(), 1.0);
+    fn stays_silent_until_a_note_and_then_plays() {
+        let p = RumorParams::default();
+        let mut e = Engine::new(SR);
+        assert!(rms(&run(&mut e, &p, 0.5)) < 1e-4, "silent without notes");
+        e.note_on(&p, 57, 0.9);
+        assert!(rms(&run(&mut e, &p, 0.5)) > 0.02, "a note sounds");
+    }
+
+    #[test]
+    fn makes_bounded_noise_as_a_drone() {
+        let p = RumorParams { notes: EnumParam::new("Notes", NoteMode::Off), ..RumorParams::default() };
+        let (l, r) = render(&p, 1.0);
         let rms = (l.iter().map(|x| x * x).sum::<f32>() / l.len() as f32).sqrt();
         assert!(rms > 0.02, "rms {rms}");
         assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() <= 1.0));
