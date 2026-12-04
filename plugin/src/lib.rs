@@ -3,6 +3,7 @@
 //! so the host's automation stands in for the app's modulators.
 
 use nih_plug::prelude::*;
+use nih_plug_egui::{create_egui_editor, egui, widgets, EguiState};
 use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
 use std::sync::Arc;
 
@@ -115,6 +116,9 @@ fn band(i: usize) -> FloatParam {
 
 #[derive(Params)]
 struct RumorParams {
+    #[persist = "editor-state"]
+    editor_state: Arc<EguiState>,
+
     #[id = "volume"]
     volume: FloatParam,
     #[id = "colour"]
@@ -216,6 +220,7 @@ struct RumorParams {
 impl Default for RumorParams {
     fn default() -> Self {
         Self {
+            editor_state: EguiState::from_size(980, 600),
             volume: FloatParam::new(
                 "Volume",
                 util::db_to_gain(-6.0),
@@ -289,6 +294,10 @@ impl Default for RumorParams {
 }
 
 impl RumorParams {
+    fn eq_params(&self) -> [&FloatParam; 10] {
+        [&self.eq0, &self.eq1, &self.eq2, &self.eq3, &self.eq4, &self.eq5, &self.eq6, &self.eq7, &self.eq8, &self.eq9]
+    }
+
     fn eq(&self) -> [f32; 10] {
         [
             self.eq0.value(),
@@ -848,6 +857,113 @@ impl Engine {
     }
 }
 
+// ------------------------------------------------------------------ window
+
+/// Black on white, like the app: plain, no ornament.
+fn paper(ctx: &egui::Context) {
+    let ink = egui::Color32::from_gray(10);
+    let grey = egui::Color32::from_gray(150);
+    let mut v = egui::Visuals::light();
+    v.panel_fill = egui::Color32::WHITE;
+    v.window_fill = egui::Color32::WHITE;
+    v.override_text_color = Some(ink);
+    v.extreme_bg_color = egui::Color32::from_gray(245);
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+        w.bg_fill = egui::Color32::from_gray(232);
+        w.weak_bg_fill = egui::Color32::from_gray(232);
+        w.fg_stroke = egui::Stroke::new(1.0, ink);
+        w.corner_radius = egui::CornerRadius::ZERO;
+    }
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, grey);
+    v.selection.bg_fill = ink;
+    ctx.set_visuals(v);
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(10.0, 6.0);
+    ctx.set_style(style);
+}
+
+/// A section: a small title over a grid of labelled sliders.
+fn section(ui: &mut egui::Ui, title: &str, rows: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(title.to_uppercase()).size(10.0).strong());
+    ui.add_space(2.0);
+    egui::Grid::new(title).num_columns(2).spacing([10.0, 5.0]).show(ui, rows);
+}
+
+fn row<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, label: &str, param: &P) {
+    ui.label(label);
+    ui.add(widgets::ParamSlider::for_param(param, setter).with_width(170.0));
+    ui.end_row();
+}
+
+fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Rumor").size(16.0).strong());
+        ui.label(egui::RichText::new("noise into drones").size(11.0).weak());
+    });
+    ui.separator();
+    ui.columns(3, |cols| {
+        let ui = &mut cols[0];
+        section(ui, "Noise", |ui| {
+            row(ui, s, "Volume", &p.volume);
+            row(ui, s, "Colour", &p.colour);
+            row(ui, s, "Width", &p.width);
+            row(ui, s, "Pan", &p.pan);
+        });
+        section(ui, "Space", |ui| {
+            row(ui, s, "Reverb", &p.reverb_mix);
+            row(ui, s, "Room", &p.reverb_size);
+            row(ui, s, "Damping", &p.reverb_damp);
+            row(ui, s, "Tail width", &p.reverb_width);
+            row(ui, s, "Pre-delay", &p.reverb_predelay);
+            row(ui, s, "Breath", &p.breath_depth);
+            row(ui, s, "Breath period", &p.breath_period);
+        });
+
+        let ui = &mut cols[1];
+        section(ui, "Resonance", |ui| {
+            row(ui, s, "Amount", &p.res_mix);
+            row(ui, s, "Pitch", &p.res_pitch);
+            row(ui, s, "Chord", &p.chord);
+            row(ui, s, "Sustain", &p.sustain);
+            row(ui, s, "Brightness", &p.bright);
+            row(ui, s, "Detune", &p.detune);
+        });
+        section(ui, "Notes", |ui| {
+            row(ui, s, "Notes", &p.notes);
+            row(ui, s, "Slide", &p.slide);
+            row(ui, s, "Slide time", &p.slide_time);
+            row(ui, s, "Envelope", &p.envelope);
+            row(ui, s, "Attack", &p.attack);
+            row(ui, s, "Decay", &p.decay);
+            row(ui, s, "Sustain", &p.env_sustain);
+            row(ui, s, "Release", &p.release);
+        });
+
+        let ui = &mut cols[2];
+        section(ui, "Equaliser", |ui| {
+            for (band, param) in EQ_FREQS.iter().zip(p.eq_params()) {
+                let label = if *band >= 1000.0 { format!("{} kHz", band / 1000.0) } else { format!("{} Hz", band.round()) };
+                row(ui, s, &label, param);
+            }
+            row(ui, s, "Q", &p.eq_q);
+            row(ui, s, "Low cut", &p.low_cut);
+            row(ui, s, "High cut", &p.high_cut);
+        });
+        section(ui, "Filter", |ui| {
+            row(ui, s, "Type", &p.filter_mode);
+            row(ui, s, "Frequency", &p.filter_freq);
+            row(ui, s, "Resonance", &p.filter_res);
+        });
+        section(ui, "Distortion", |ui| {
+            row(ui, s, "Type", &p.dist_mode);
+            row(ui, s, "Drive", &p.dist_drive);
+            row(ui, s, "Tone", &p.dist_tone);
+            row(ui, s, "Mix", &p.dist_mix);
+        });
+    });
+}
+
 // ------------------------------------------------------------------ plugin
 
 pub struct Rumor {
@@ -882,6 +998,13 @@ impl Plugin for Rumor {
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    fn editor(&mut self, _executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        let params = self.params.clone();
+        create_egui_editor(self.params.editor_state.clone(), (), |ctx, _| paper(ctx), move |ctx, setter, _| {
+            egui::CentralPanel::default().show(ctx, |ui| panel(ui, &params, setter));
+        })
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, _context: &mut impl InitContext<Self>) -> bool {
