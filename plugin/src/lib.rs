@@ -393,6 +393,8 @@ struct RumorParams {
     lfo2_sync: BoolParam,
     #[id = "\u{59}"] // LFO 4 synced
     lfo3_sync: BoolParam,
+    #[id = "\u{5a}"] // pitch shift, semitones
+    shift: FloatParam,
 }
 
 /// One LFO's parameters, borrowed together.
@@ -524,6 +526,9 @@ impl Default for RumorParams {
             lfo1_sync: BoolParam::new("LFO 2 sync", false),
             lfo2_sync: BoolParam::new("LFO 3 sync", false),
             lfo3_sync: BoolParam::new("LFO 4 sync", false),
+            shift: FloatParam::new("Shift", 0.0, FloatRange::Linear { min: -24.0, max: 24.0 })
+                .with_step_size(1.0)
+                .with_value_to_string(Arc::new(|v| if v.abs() < 0.5 { "0 st".into() } else { format!("{v:+.0} st") })),
         }
     }
 }
@@ -1166,7 +1171,7 @@ impl Engine {
         let slide = if p.slide.value() { p.slide_time.value() } else { 0.0 };
         let step = if slide > 0.0 { 1.0 - (-(CONTROL as f32) / (slide * sr)).exp() } else { 1.0 };
         let det = m.value(&p.detune, Target::Detune);
-        let bend = m.pitch;
+        let bend = m.pitch + p.shift.value();
         let notes = p.chord.value().notes();
         self.res_n = (p.res_count.value() as usize).clamp(1, COMBS);
         let glide = 1.0 - (-1.0 / (0.004 * sr)).exp();
@@ -2032,6 +2037,7 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter, play: &mut Play, k
                 knob(ui, s, &p.sustain, "Ring", 15.0);
                 knob(ui, s, &p.bright, "Bright", 15.0);
                 knob(ui, s, &p.detune, "Detune", 15.0);
+                knob(ui, s, &p.shift, "Shift", 15.0);
             });
             ui.vertical(|ui| {
                 count(ui, s, &p.res_count);
@@ -2442,7 +2448,7 @@ mod tests {
     fn every_parameter_id_hashes_to_its_own_index() {
         let hash = |id: &str| id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) & !(1 << 31);
         let map = RumorParams::default().param_map();
-        assert_eq!(map.len(), 90);
+        assert_eq!(map.len(), 91);
         for (i, (id, _, _)) in map.iter().enumerate() {
             assert_eq!(hash(id), i as u32, "parameter {i}");
         }
@@ -2638,6 +2644,22 @@ mod tests {
         assert!(db(l1, q1).abs() < 2.5 && db(l1, q1).abs() < db(l0, q0).abs());
         let def = RumorParams::default();
         println!("default sound changes by {:.1} dB", db(level(&def, true), level(&def, false)));
+    }
+
+    #[test]
+    fn shift_moves_every_note_by_semitones() {
+        let play = |note: u8, shift: f32| {
+            let p = RumorParams {
+                shift: FloatParam::new("Shift", shift, FloatRange::Linear { min: -24.0, max: 24.0 }),
+                ..with(NoteMode::Mono, false)
+            };
+            let mut e = Engine::new(SR);
+            e.note_on(&p, note, 1.0);
+            run(&mut e, &p, 0.5)
+        };
+        let diff = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>();
+        let (up, octave, low) = (play(45, 12.0), play(57, 0.0), play(45, 0.0));
+        assert!(diff(&up, &octave) < diff(&up, &low) * 0.05, "a shift of 12 is the note an octave up");
     }
 
     fn lfo(target: Target, shape: Shape, rate: f32, depth: f32) -> RumorParams {
