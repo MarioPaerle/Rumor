@@ -64,6 +64,17 @@ A picture that moves can't be free: if you want Rumor to cost nothing, choose St
 
 `space` play · `←` `→` presets · `↑` `↓` volume · `R` explore · `V` vary · `⌘Z` back · `N` resonances · `M` modulation · `D` drums · `H` strike · `T` theme
 
+## As a plugin
+
+`plugin/` is a lighter Rumor for your DAW or Carla, as VST3 and CLAP: the noise, the equaliser, one resonance with its chord, the filter, the distortion, breath and reverb, with no drums, rhythms or harmony. Every control is a parameter your host can automate. A note played into it sets the resonance's pitch, and in *Pitch and gate* mode it also opens and closes the sound. It runs over a hundred times faster than real time with everything switched on.
+
+```bash
+cd plugin
+cargo xtask bundle rumor_plugin --release
+```
+
+The bundles land in `target/bundled/` (or your Cargo target directory); copy `Rumor.vst3` to `~/Library/Audio/Plug-Ins/VST3` and `Rumor.clap` to `~/Library/Audio/Plug-Ins/CLAP`.
+
 ## Building it
 
 You need [Rust](https://rustup.rs) and Node.

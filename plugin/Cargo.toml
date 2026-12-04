@@ -1,0 +1,20 @@
+[workspace]
+members = ["xtask"]
+
+[package]
+name = "rumor_plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Rumor as a plugin: white and pink noise shaped into drones"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", default-features = false, features = ["vst3"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
