@@ -15,6 +15,9 @@ crate-type = ["cdylib", "lib"]
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", default-features = false, features = ["vst3"] }
 nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc = "0.2"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

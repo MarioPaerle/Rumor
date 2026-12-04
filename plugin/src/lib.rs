@@ -1,3 +1,4 @@
+#![allow(unexpected_cfgs)]
 //! Rumor as a plugin: white and pink noise tuned into notes by resonances, played
 //! from a keyboard (or left droning), with the app's equaliser, filter, distortion,
 //! breath and space, and its LFOs: periodic, random and Perlin, built by hand or
@@ -34,6 +35,36 @@ const LFOS: usize = 4;
 // ------------------------------------------------------------------ parameters
 
 #[derive(Enum, PartialEq, Eq, Clone, Copy, Debug)]
+enum Chord {
+    Unison,
+    Octave,
+    Fifth,
+    Major,
+    Minor,
+    Sus,
+    #[name = "7th"]
+    Seventh,
+    Cluster,
+}
+
+impl Chord {
+    /// Semitones of the two upper resonances above the note (the note itself
+    /// rings in both channels).
+    fn intervals(self) -> [f32; 2] {
+        match self {
+            Chord::Unison => [0.0, 0.0],
+            Chord::Octave => [12.0, -12.0],
+            Chord::Fifth => [7.0, 12.0],
+            Chord::Major => [4.0, 7.0],
+            Chord::Minor => [3.0, 7.0],
+            Chord::Sus => [5.0, 7.0],
+            Chord::Seventh => [4.0, 10.0],
+            Chord::Cluster => [1.0, 2.0],
+        }
+    }
+}
+
+#[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
 enum NoteMode {
     /// A drone at the Drone pitch; notes are ignored.
     Off,
@@ -346,6 +377,8 @@ struct RumorParams {
     lfo3_glide: FloatParam,
     #[id = "\u{52}"] // LFO 4 chance
     lfo3_chance: FloatParam,
+    #[id = "\u{53}"] // resonance chord
+    chord: EnumParam<Chord>,
 }
 
 /// One LFO's parameters, borrowed together.
@@ -467,6 +500,7 @@ impl Default for RumorParams {
             lfo3_jitter: unit("LFO 4 irregularity", 0.0),
             lfo3_glide: unit("LFO 4 glide", 1.0),
             lfo3_chance: unit("LFO 4 chance", 1.0),
+            chord: EnumParam::new("Chord", Chord::Unison),
         }
     }
 }
@@ -1035,6 +1069,7 @@ impl Engine {
         let step = if slide > 0.0 { 1.0 - (-(CONTROL as f32) / (slide * sr)).exp() } else { 1.0 };
         let det = m.value(&p.detune, Target::Detune);
         let bend = m.pitch;
+        let upper = p.chord.value().intervals();
         let glide = 1.0 - (-1.0 / (0.004 * sr)).exp();
         for v in self.voices.iter_mut().filter(|v| v.sounding()) {
             v.pitch += (v.target - v.pitch) * step;
@@ -1043,7 +1078,8 @@ impl Engine {
                 let side = if c == 0 { 4.0 } else { -4.0 };
                 for (k, comb) in combs.iter_mut().enumerate() {
                     let spread = if k == 0 { -1.0 } else { 1.0 };
-                    let f = root * (det * (14.0 * spread + side) / 1200.0).exp2();
+                    let interval = if k == 0 { 0.0 } else { upper[c] };
+                    let f = root * ((interval * 100.0 + det * (14.0 * spread + side)) / 1200.0).exp2();
                     comb.retarget(sr / f.clamp(14.0, sr * 0.25), glide);
                 }
             }
@@ -1446,7 +1482,55 @@ const KEYMAP: [(egui::Key, u8); 16] = [
     (egui::Key::P, 15),
 ];
 
+/// Hosts like Carla keep the keyboard on their own window, so a click inside
+/// Rumor's window makes Rumor's view the first responder: from then on the
+/// computer keys reach it.
+#[cfg(target_os = "macos")]
+fn take_keyboard() {
+    use objc::runtime::Object;
+    use objc::{class, msg_send, sel, sel_impl};
+    use std::ffi::CStr;
+    unsafe fn find(view: *mut Object) -> *mut Object {
+        let class = objc::runtime::object_getClass(view);
+        let name = CStr::from_ptr(objc::runtime::class_getName(class)).to_string_lossy();
+        if name.starts_with("BaseviewNSView") {
+            return view;
+        }
+        let subviews: *mut Object = msg_send![view, subviews];
+        let n: usize = msg_send![subviews, count];
+        for i in 0..n {
+            let found = find(msg_send![subviews, objectAtIndex: i]);
+            if !found.is_null() {
+                return found;
+            }
+        }
+        std::ptr::null_mut()
+    }
+    unsafe {
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let window: *mut Object = msg_send![app, keyWindow];
+        if window.is_null() {
+            return;
+        }
+        let content: *mut Object = msg_send![window, contentView];
+        if content.is_null() {
+            return;
+        }
+        let view = find(content);
+        let current: *mut Object = msg_send![window, firstResponder];
+        if !view.is_null() && current != view {
+            let _: bool = msg_send![window, makeFirstResponder: view];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn take_keyboard() {}
+
 fn computer_keys(ctx: &egui::Context, keys: &Keys, play: &mut Play) {
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        take_keyboard();
+    }
     let events = ctx.input(|i| i.events.clone());
     for event in events {
         let egui::Event::Key { key, pressed, repeat, .. } = event else { continue };
@@ -1698,6 +1782,55 @@ fn randomize(setter: &ParamSetter, p: &RumorParams) {
     }
 }
 
+/// A new scene, in the app's vein (dark, low, wide, in vast rooms): tone,
+/// resonance, effects and movement. Notes, envelope and volume stay as they are.
+fn explore(setter: &ParamSetter, p: &RumorParams) {
+    let mut d = Dice::new();
+    set(setter, &p.colour, if d.chance(0.15) { d.between(0.0, 0.4) } else { d.between(0.55, 1.0) });
+    // EQ: two or three soft hills and valleys rather than independent bands.
+    let bumps: Vec<(f32, f32, f32)> = (0..2 + d.chance(0.5) as usize)
+        .map(|_| (d.between(0.0, 9.0), d.between(-1.0, 1.0) * 9.0, d.between(0.8, 2.2)))
+        .collect();
+    for (i, band) in p.eq_params().iter().enumerate() {
+        let g: f32 = bumps.iter().map(|&(c, g, w)| g * (-((i as f32 - c).powi(2)) / (2.0 * w * w)).exp()).sum();
+        set(setter, *band, (g.clamp(-12.0, 12.0) * 10.0).round() / 10.0);
+    }
+    set(setter, &p.low_cut, if d.chance(0.7) { 20.0 } else { d.log_between(25.0, 300.0) });
+    set(setter, &p.high_cut, if d.chance(0.55) { 20_000.0 } else { d.log_between(2500.0, 20_000.0) });
+    set(setter, &p.width, d.between(0.3, 1.0));
+    set(setter, &p.res_mix, d.between(0.4, 0.95));
+    set(setter, &p.res_pitch, 440.0 * ((d.between(-38.0, -14.0)).round() / 12.0).exp2());
+    set(setter, &p.sustain, d.between(0.45, 0.95));
+    set(setter, &p.bright, d.between(0.2, 0.85));
+    set(setter, &p.detune, d.between(0.0, 0.5));
+    set(setter, &p.chord, d.pick(&[
+        Chord::Octave, Chord::Fifth, Chord::Fifth, Chord::Minor, Chord::Minor, Chord::Minor,
+        Chord::Sus, Chord::Sus, Chord::Cluster, Chord::Major, Chord::Seventh, Chord::Unison,
+    ]));
+    set(setter, &p.filter_mode, if d.chance(0.55) {
+        d.pick(&[FilterMode::Lp, FilterMode::Lp, FilterMode::Lp, FilterMode::Lp, FilterMode::Bp, FilterMode::Hp])
+    } else {
+        FilterMode::Off
+    });
+    set(setter, &p.filter_freq, d.log_between(200.0, 6000.0));
+    set(setter, &p.filter_res, d.between(0.0, 0.75));
+    set(setter, &p.dist_mode, if d.chance(0.55) {
+        d.pick(&[DistMode::Soft, DistMode::Soft, DistMode::Soft, DistMode::Fold, DistMode::Fold, DistMode::Hard, DistMode::Crush])
+    } else {
+        DistMode::Off
+    });
+    set(setter, &p.drive, d.between(0.2, 0.6));
+    set(setter, &p.dist_tone, d.log_between(1500.0, 9000.0));
+    set(setter, &p.dist_mix, d.between(0.3, 0.9));
+    set(setter, &p.reverb_mix, if d.chance(0.12) { 0.0 } else { d.between(0.3, 0.75) });
+    set(setter, &p.reverb_size, d.between(0.65, 0.98));
+    set(setter, &p.reverb_damp, d.between(0.2, 0.8));
+    set(setter, &p.reverb_predelay, d.between(0.0, 90.0));
+    set(setter, &p.breath_depth, if d.chance(0.4) { d.between(0.2, 0.7) } else { 0.0 });
+    set(setter, &p.breath_period, 1.0 / d.log_between(0.04, 0.2));
+    randomize(setter, p);
+}
+
 fn clear_lfos(setter: &ParamSetter, p: &RumorParams) {
     for k in 0..LFOS {
         let l = p.lfo(k);
@@ -1711,6 +1844,10 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
         ui.spacing_mut().item_spacing.x = 14.0;
         ui.label(egui::RichText::new("Rumor").size(15.0).family(egui::FontFamily::Name("bold".into())));
         ui.add_space(12.0);
+        if link(ui, "Explore") {
+            explore(s, p);
+        }
+        ui.add_space(6.0);
         words(ui, s, &p.notes, &[(NoteMode::Off, "Drone"), (NoteMode::Mono, "Mono"), (NoteMode::Poly, "Poly")]);
         toggle(ui, s, &p.slide, "Slide");
     });
@@ -1747,6 +1884,13 @@ fn panel(ui: &mut egui::Ui, p: &RumorParams, s: &ParamSetter) {
                 knob(ui, s, &p.sustain, "Ring", 15.0);
                 knob(ui, s, &p.bright, "Bright", 15.0);
                 knob(ui, s, &p.detune, "Detune", 15.0);
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                words(ui, s, &p.chord, &[
+                    (Chord::Unison, "Unison"), (Chord::Octave, "Octave"), (Chord::Fifth, "Fifth"), (Chord::Major, "Major"),
+                    (Chord::Minor, "Minor"), (Chord::Sus, "Sus"), (Chord::Seventh, "7th"), (Chord::Cluster, "Cluster"),
+                ]);
             });
         });
         group(ui, "Envelope", |ui| {
@@ -1965,7 +2109,7 @@ mod tests {
     fn every_parameter_id_hashes_to_its_own_index() {
         let hash = |id: &str| id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) & !(1 << 31);
         let map = RumorParams::default().param_map();
-        assert_eq!(map.len(), 83);
+        assert_eq!(map.len(), 84);
         for (i, (id, _, _)) in map.iter().enumerate() {
             assert_eq!(hash(id), i as u32, "parameter {i}");
         }
@@ -2060,6 +2204,21 @@ mod tests {
             let mut e = Engine::new(SR);
             assert!(rms(&run(&mut e, &p, 1.0)) > 0.01, "{f:?} {d:?}");
         }
+    }
+
+    #[test]
+    fn every_chord_sounds_and_octave_differs_from_unison() {
+        let mut levels = Vec::new();
+        for chord in [Chord::Unison, Chord::Octave, Chord::Fifth, Chord::Major, Chord::Minor, Chord::Sus, Chord::Seventh, Chord::Cluster] {
+            let p = RumorParams { chord: EnumParam::new("Chord", chord), ..with(NoteMode::Mono, false) };
+            let mut e = Engine::new(SR);
+            e.note_on(&p, 45, 1.0);
+            let out = run(&mut e, &p, 0.5);
+            assert!(rms(&out) > 0.02, "{chord:?}");
+            levels.push(out);
+        }
+        let diff: f32 = levels[0].iter().zip(&levels[1]).map(|(a, b)| (a - b).abs()).sum();
+        assert!(diff > 1.0, "octave sounds like unison");
     }
 
     fn lfo(target: Target, shape: Shape, rate: f32, depth: f32) -> RumorParams {
